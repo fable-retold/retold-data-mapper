@@ -62,6 +62,8 @@ Push a comprehension (or a bare records array) to a target entity using meadow-e
 
 A streaming pull-batch -> write-batch clone. Instead of holding the whole source in memory, it loops a read+write pair so working memory stays at one batch. Use it for 1:1 mirrors with no cross-record logic; the destination's GUID upsert key handles deduplication. (Used by the `PassthroughClone` operation type.)
 
+A source page that can't be read stops the run with an error naming the offset and the number of records already written. That covers a failed dispatch, an HTTP status of 400 or above, an `{ Error }` payload, an unparseable body, and a body that is not an array. Only an empty array ends the stream as a short read. A 404 on the first sorted page still retries once without the sort filter.
+
 The destination GUID comes from one of two settings inside `OperationConfiguration`:
 
 - `GUIDTemplate`: a format string such as `CUSTOMER_{~D:Record.IDCustomer~}`, substituted per source record.

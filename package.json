@@ -1,6 +1,6 @@
 {
 	"name": "retold-data-mapper",
-	"version": "1.0.41",
+	"version": "1.0.42",
 	"description": "Standalone service for cross-beacon schema mapping — runs its own Orator + Pict web UI on its own port, dispatches mesh operations via fable-ultravisor-client, registers DataMapper capabilities on any Ultravisor as a beacon.",
 	"main": "source/Retold-DataMapper.js",
 	"bin": {
@@ -74,7 +74,7 @@
 		"fable": "^3.1.86",
 		"fable-serviceproviderbase": "^3.0.19",
 		"fable-ultravisor-client": "^1.0.2",
-		"meadow": "^2.0.54",
+		"meadow": "^2.0.55",
 		"meadow-connection-manager": "^1.1.6",
 		"meadow-connection-sqlite": "^1.0.22",
 		"meadow-endpoints": "^4.1.9",

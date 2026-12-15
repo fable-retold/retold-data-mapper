@@ -116,11 +116,13 @@ function _describeStatus(pStatus)
  * @param {*} pStatus - HTTP status reported by the MeadowProxy dispatch
  * @param {*} pBody - the response body, raw
  * @param {number} pOffset - the batch offset, for the message
+ * @param {string} [pAction] - the action named in the message; PullRecords when omitted
  * @return {Array} the page's records — [] only when the source really returned none
  * @throws {Error} when the body is not an array of records
  */
-function _resolvePullBody(pStatus, pBody, pOffset)
+function _resolvePullBody(pStatus, pBody, pOffset, pAction)
 {
+	let tmpAction = pAction || 'PullRecords';
 	let tmpBody = pBody;
 	if (typeof (tmpBody) === 'string')
 	{
@@ -130,7 +132,7 @@ function _resolvePullBody(pStatus, pBody, pOffset)
 		}
 		catch (pParseError)
 		{
-			throw new Error(`PullRecords: source returned an unparseable body at offset ${pOffset} (${_describeStatus(pStatus)}). ${pParseError.message}. Received ${_describeSettingValue(pBody)}.`);
+			throw new Error(`${tmpAction}: source returned an unparseable body at offset ${pOffset} (${_describeStatus(pStatus)}). ${pParseError.message}. Received ${_describeSettingValue(pBody)}.`);
 		}
 	}
 	if (Array.isArray(tmpBody))
@@ -139,9 +141,9 @@ function _resolvePullBody(pStatus, pBody, pOffset)
 	}
 	if (tmpBody && (typeof (tmpBody) === 'object') && (tmpBody.Error !== undefined))
 	{
-		throw new Error(`PullRecords: the source answered ${_describeStatus(pStatus)} with an error payload at offset ${pOffset} — ${_describeSettingValue(tmpBody.Error)}. No rows were read.`);
+		throw new Error(`${tmpAction}: the source answered ${_describeStatus(pStatus)} with an error payload at offset ${pOffset} — ${_describeSettingValue(tmpBody.Error)}. No rows were read.`);
 	}
-	throw new Error(`PullRecords: source returned a body that is not an array of records at offset ${pOffset} (${_describeStatus(pStatus)}). Received ${_describeSettingValue(tmpBody)}.`);
+	throw new Error(`${tmpAction}: source returned a body that is not an array of records at offset ${pOffset} (${_describeStatus(pStatus)}). Received ${_describeSettingValue(tmpBody)}.`);
 }
 
 /**
@@ -1547,10 +1549,7 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 									{
 										if (pReadErr)
 										{
-											return fHandlerCallback(null, {
-												Outputs: { Pulled: tmpTotalPulled, Written: tmpTotalWritten, Errors: tmpTotalErrors, ElapsedMs: Date.now() - tmpStartMs, ErrorLog: tmpErrorLog },
-												Log: [`CloneStream: read failed at offset ${tmpOffset} — ${pReadErr.message}`]
-											});
+											return fHandlerCallback(new Error(`CloneStream: reading ${tmpSourceEntity} at offset ${tmpOffset} failed — ${pReadErr.message}. ${tmpTotalWritten} record(s) were written before the stop.`));
 										}
 										let tmpReadOut = (pReadResult && pReadResult.Outputs) || pReadResult || {};
 										// First-batch fallback: source 404s on /FilteredTo
@@ -1560,12 +1559,19 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 											tmpUseSortFilter = false;
 											return fNextBatch();
 										}
-										let tmpBody = tmpReadOut.Body;
-										if (typeof tmpBody === 'string')
+										let tmpRecords = null;
+										try
 										{
-											try { tmpBody = JSON.parse(tmpBody); } catch (e) { tmpBody = []; }
+											if ((typeof tmpReadOut.Status === 'number') && (tmpReadOut.Status >= 400))
+											{
+												throw new Error(`CloneStream: the source answered HTTP ${tmpReadOut.Status} at offset ${tmpOffset}. Received ${_describeSettingValue(tmpReadOut.Body)}.`);
+											}
+											tmpRecords = _resolvePullBody(tmpReadOut.Status, tmpReadOut.Body, tmpOffset, 'CloneStream');
 										}
-										let tmpRecords = Array.isArray(tmpBody) ? tmpBody : [];
+										catch (pBodyError)
+										{
+											return fHandlerCallback(new Error(`${pBodyError.message} ${tmpTotalWritten} record(s) were written before the stop.`));
+										}
 										let tmpReadCount = tmpRecords.length;
 										if (tmpReadCount === 0)
 										{
