@@ -15,6 +15,7 @@ const libFableServiceProviderBase = require('fable-serviceproviderbase');
 const libPath = require('path');
 const libFs = require('fs');
 const libMeadowFilterTranslator = require('./DataMapper-MeadowFilter-Translator.js');
+const libKeyHashGUID = require('./DataMapper-KeyHashGUID.js');
 
 const defaultConnectionBridgeOptions = (
 	{
@@ -2737,7 +2738,9 @@ class DataMapperConnectionBridge extends libFableServiceProviderBase
 						// to the same GUID and the upserts overwrite a single
 						// row. Same trick the typed-op compilers use for the
 						// Aggregate/Histogram/Intersect Settings.)
-						OperationConfiguration: JSON.stringify({ Projection: tmpProjection, GUIDTemplate: tmpGUIDTemplate }),
+						OperationConfiguration: JSON.stringify(tmpCfg.GUIDKey
+							? { Projection: tmpProjection, GUIDKey: tmpCfg.GUIDKey }
+							: { Projection: tmpProjection, GUIDTemplate: tmpGUIDTemplate }),
 						AffinityKey:          this._selfBeaconName(),
 						RequireAffinityMatch: true
 					  }
@@ -3374,12 +3377,25 @@ class DataMapperConnectionBridge extends libFableServiceProviderBase
 
 			case 'passthroughclone':
 				// Projection is OPTIONAL on PassthroughClone (a 1:1 mirror
-				// passes the source record through as-is). GUIDTemplate is
-				// required so the destination GUIDxxxMirror upsert key is
+				// passes the source record through as-is). A GUIDTemplate or a
+				// GUIDKey is required so the destination upsert key is
 				// deterministic.
+				if ((tmpCfg.GUIDKey !== undefined) && (tmpCfg.GUIDKey !== null))
+				{
+					if (tmpCfg.GUIDTemplate)
+					{
+						return new Error('PassthroughClone takes OperationConfiguration.GUIDTemplate or GUIDKey, not both.');
+					}
+					let tmpGUIDKeyError = libKeyHashGUID.validateKeyHashGUIDConfig(tmpCfg.GUIDKey);
+					if (tmpGUIDKeyError)
+					{
+						return new Error(`PassthroughClone: ${tmpGUIDKeyError.message}`);
+					}
+					break;
+				}
 				if (!tmpCfg.GUIDTemplate || typeof tmpCfg.GUIDTemplate !== 'string')
 				{
-					return new Error('PassthroughClone requires OperationConfiguration.GUIDTemplate (e.g. "CUSTOMER_{~D:Record.IDCustomer~}").');
+					return new Error('PassthroughClone requires OperationConfiguration.GUIDTemplate (e.g. "CUSTOMER_{~D:Record.IDCustomer~}") or GUIDKey ({ Columns: [ ... ] }).');
 				}
 				break;
 

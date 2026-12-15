@@ -62,6 +62,11 @@ Push a comprehension (or a bare records array) to a target entity using meadow-e
 
 A streaming pull-batch -> write-batch clone. Instead of holding the whole source in memory, it loops a read+write pair so working memory stays at one batch. Use it for 1:1 mirrors with no cross-record logic; the destination's GUID upsert key handles deduplication. (Used by the `PassthroughClone` operation type.)
 
+The destination GUID comes from one of two settings inside `OperationConfiguration`:
+
+- `GUIDTemplate`: a format string such as `CUSTOMER_{~D:Record.IDCustomer~}`, substituted per source record.
+- `GUIDKey`: `{ Columns, Prefix?, Rule?, Length? }`, which hashes the record's key columns. Use it when the natural key is composite or holds characters that are unsafe in an address (`/`, `#`, `%`, `|`, control characters). The GUID is `Prefix` + the first `Length` (default 32) hex characters of SHA-256 over the key tuple. Under rule `sha256-rtrim-v1` (the default) each value is canonicalized first: trailing spaces are removed from strings, `null` becomes empty, dates become ISO-8601 UTC. `%` and `|` are escaped, and the values are joined with `|`. A record missing a key column, or carrying an integer beyond 2^53 as a number, stops the run rather than being hashed unstably; deliver large integers as strings. Rules are never changed in place, so a GUID stays the same as long as the source delivers the same values.
+
 ### AggregateStream
 
 A streaming-layout aggregation that pushes the `GROUP BY` into the source database (`DataBeaconAccess:Aggregate`), receives the small result set, and chunked-writes it to the target. Memory ceiling is the result set, never the source. (Used by the `SQLAggregate` operation type.)

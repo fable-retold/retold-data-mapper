@@ -36,6 +36,7 @@ const libCrypto                   = require('crypto');
 // meadow filter string → structured SQL filter, for the push-down layouts
 // that have no /FilteredTo/ URL to splice the string into.
 const { translateFilterExpression } = require('./DataMapper-MeadowFilter-Translator.js');
+const libKeyHashGUID = require('./DataMapper-KeyHashGUID.js');
 
 // In-memory row-count guard. The four typed transforms hold their
 // input set fully in memory (the architecture supports swapping in a
@@ -1139,7 +1140,7 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 							{ Name: 'TargetConnectionHash', DataType: 'String', Required: true, Description: 'URL slug of the target connection' },
 							{ Name: 'TargetEntity',         DataType: 'String', Required: true, Description: 'Target entity/table name. Bulk-upsert URL will be /1.0/<TargetConnectionHash>/<TargetEntity>/Upserts.' },
 							{ Name: 'GUIDName',             DataType: 'String', Required: true, Description: 'Destination GUID column (e.g. GUIDCustomerMirror). Each chunk-record\'s value for this column is set from OperationConfiguration.GUIDTemplate before upsert; meadow uses it as the upsert key.' },
-							{ Name: 'OperationConfiguration', DataType: 'Object', Required: true, Description: '{ GUIDTemplate, Projection? }. GUIDTemplate is the destination GUID format-string ({~D:Record.IDCustomer~} tokens are substituted per source record). Projection is optional — if absent the source record passes through as-is. Bundled here so UV\'s settings resolver doesn\'t template-strip the placeholders before the handler runs.' },
+							{ Name: 'OperationConfiguration', DataType: 'Object', Required: true, Description: '{ GUIDTemplate | GUIDKey, Projection? }. GUIDTemplate is the destination GUID format-string ({~D:Record.IDCustomer~} tokens are substituted per source record). GUIDKey { Columns, Prefix?, Rule?, Length? } instead hashes the source record\'s key columns (see DataMapper-KeyHashGUID.js); give one or the other. Projection is optional — if absent the source record passes through as-is. Bundled here so UV\'s settings resolver doesn\'t template-strip the placeholders before the handler runs.' },
 							{ Name: 'BatchSize',            DataType: 'Number', Required: false, Description: 'Records per pull/upsert batch (default 500). The pull-write pair fires once per batch.' },
 							{ Name: 'SortField',            DataType: 'String', Required: false, Description: 'Source sort column for stable pagination. Defaults to "ID<SourceEntity>". Pass empty string to disable (e.g. for synth-databeacon, which doesn\'t implement /FilteredTo).' },
 							{ Name: 'FilterExpression',     DataType: 'String', Required: false, Description: 'Meadow filter to apply on the source pull (e.g. FBV~Status~EQ~Active).' },
@@ -1175,6 +1176,22 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 							// is accepted as a fallback for any caller that hasn't
 							// migrated to the bundled shape.
 							let tmpGUIDTemplate = (tmpOpCfg && tmpOpCfg.GUIDTemplate) || tmpSettings.GUIDTemplate || '';
+							let fResolveGUIDKey = null;
+							if (tmpOpCfg && (tmpOpCfg.GUIDKey !== undefined) && (tmpOpCfg.GUIDKey !== null))
+							{
+								if (tmpGUIDTemplate)
+								{
+									return fHandlerCallback(new Error('CloneStream: OperationConfiguration carries both GUIDTemplate and GUIDKey; give one.'));
+								}
+								try
+								{
+									fResolveGUIDKey = libKeyHashGUID.compileKeyHashGUID(tmpOpCfg.GUIDKey);
+								}
+								catch (pGUIDKeyError)
+								{
+									return fHandlerCallback(new Error(`CloneStream: ${pGUIDKeyError.message}`));
+								}
+							}
 
 							// Sort filter for stable pagination (postgres LIMIT/OFFSET
 							// without ORDER BY returns the same row on multiple pages
@@ -1284,6 +1301,10 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 								if (tmpGUIDTemplate && tmpGUIDName)
 								{
 									tmpOut[tmpGUIDName] = fResolveGUIDTemplate(pSrcRec);
+								}
+								else if (fResolveGUIDKey && tmpGUIDName)
+								{
+									tmpOut[tmpGUIDName] = fResolveGUIDKey(pSrcRec);
 								}
 								return tmpOut;
 							};
@@ -1474,7 +1495,19 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 										// dereferenced and GC'able by the time we issue
 										// the upsert. Memory ceiling = one batch.
 										let tmpProjected = new Array(tmpReadCount);
-										for (let i = 0; i < tmpReadCount; i++) tmpProjected[i] = fProject(tmpRecords[i]);
+										for (let i = 0; i < tmpReadCount; i++)
+										{
+											try
+											{
+												tmpProjected[i] = fProject(tmpRecords[i]);
+											}
+											catch (pProjectError)
+											{
+												// A record whose GUID can't be derived would be
+												// dropped or merged silently; stop the run instead.
+												return fHandlerCallback(new Error(`CloneStream: ${tmpSourceEntity} record at offset ${tmpOffset + i}: ${pProjectError.message}. ${tmpTotalWritten} record(s) were written before the stop.`));
+											}
+										}
 										tmpRecords = null;
 
 										// A short read is the stream's last batch, so it is

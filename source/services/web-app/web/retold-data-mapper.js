@@ -226,11 +226,14 @@ tmpLoadedViews.sort((a,b)=>{return this.pict.views[a].options.AutoRenderOrdinal-
 // Override these to point at any custom backend.
 "LoginEndpoint":"/1.0/Authenticate",// "POST" sends JSON body { UserName, Password }.
 // "GET"  appends /:username/:password to LoginEndpoint.
-"LoginMethod":"POST","LogoutEndpoint":"/1.0/Deauthenticate","CheckSessionEndpoint":"/1.0/CheckSession","OAuthProvidersEndpoint":"/1.0/OAuth/Providers","OAuthBeginEndpoint":"/1.0/OAuth/Begin",// ----- Behavior -----
-"CheckSessionOnLoad":true,"ShowOAuthProviders":false,// ----- Data Address -----
+"LoginMethod":"POST","LogoutEndpoint":"/1.0/Deauthenticate","CheckSessionEndpoint":"/1.0/CheckSession","OAuthProvidersEndpoint":"/1.0/OAuth/Providers","OAuthBeginEndpoint":"/1.0/OAuth/Begin",// Passwordless "magic link" sign-in. Request emails a one-time link; Verify consumes its token.
+// Defaults match the plansheet / orator-authentication magic-link routes; override for any backend.
+"MagicLinkRequestEndpoint":"/1.0/Login/MagicLink/Request","MagicLinkVerifyEndpoint":"/1.0/Login/MagicLink/Verify",// ----- Behavior -----
+"CheckSessionOnLoad":true,"ShowOAuthProviders":false,// When true, the card offers a "sign in with a link instead" toggle beneath the password form.
+"ShowMagicLink":false,// ----- Data Address -----
 // Where session state is stored in the Pict address space.
 "SessionDataAddress":"AppData.Session",// ----- Templates -----
-"Templates":[{"Hash":"Pict-Login-Template-Wrapper","Template":"<div class=\"pict-login-card\"><div id=\"pict-login-error\" class=\"pict-login-error\" style=\"display:none\"></div><div id=\"pict-login-form-area\"></div><div id=\"pict-login-oauth-area\"></div><div id=\"pict-login-status-area\" style=\"display:none\"></div></div>"},{"Hash":"Pict-Login-Template-Form","Template":"<form id=\"pict-login-form\" class=\"pict-login-form\"><label class=\"pict-login-label\" for=\"pict-login-username\">Username</label><input class=\"pict-login-input\" type=\"text\" id=\"pict-login-username\" name=\"username\" autocomplete=\"username\" placeholder=\"Enter username\" /><label class=\"pict-login-label\" for=\"pict-login-password\">Password</label><input class=\"pict-login-input\" type=\"password\" id=\"pict-login-password\" name=\"password\" autocomplete=\"current-password\" placeholder=\"Enter password\" /><button class=\"pict-login-submit\" type=\"submit\">Log In</button></form>"},{"Hash":"Pict-Login-Template-Status","Template":"<div class=\"pict-login-status\"><span class=\"pict-login-dot pict-login-dot--on\"></span><span class=\"pict-login-user-label\">Logged in as <strong id=\"pict-login-display-name\"></strong></span><span class=\"pict-login-user-id\" id=\"pict-login-display-id\"></span><button class=\"pict-login-logout-btn\" id=\"pict-login-logout\" type=\"button\">Log out</button></div>"},{"Hash":"Pict-Login-Template-OAuthProviders","Template":"<div class=\"pict-login-oauth\"><div class=\"pict-login-oauth-divider\"><span>or sign in with</span></div><div class=\"pict-login-oauth-buttons\" id=\"pict-login-oauth-buttons\"></div></div>"},{"Hash":"Pict-Login-Template-Error","Template":"<div class=\"pict-login-error-message\">{~D:Record.Message~}</div>"}],// ----- Renderables -----
+"Templates":[{"Hash":"Pict-Login-Template-Wrapper","Template":"<div class=\"pict-login-card\"><div id=\"pict-login-error\" class=\"pict-login-error\" style=\"display:none\"></div><div id=\"pict-login-form-area\"></div><div id=\"pict-login-oauth-area\"></div><div id=\"pict-login-status-area\" style=\"display:none\"></div></div>"},{"Hash":"Pict-Login-Template-Form","Template":"<form id=\"pict-login-form\" class=\"pict-login-form\"><label class=\"pict-login-label\" for=\"pict-login-username\">Username</label><input class=\"pict-login-input\" type=\"text\" id=\"pict-login-username\" name=\"username\" autocomplete=\"username\" placeholder=\"Enter username\" /><label class=\"pict-login-label\" for=\"pict-login-password\">Password</label><input class=\"pict-login-input\" type=\"password\" id=\"pict-login-password\" name=\"password\" autocomplete=\"current-password\" placeholder=\"Enter password\" /><button class=\"pict-login-submit\" type=\"submit\">Log In</button></form>"},{"Hash":"Pict-Login-Template-MagicToggle","Template":"<div class=\"pict-login-alt\"><button type=\"button\" class=\"pict-login-altlink\" id=\"pict-login-show-magic\">Email me a sign-in link instead</button></div>"},{"Hash":"Pict-Login-Template-MagicForm","Template":"<form id=\"pict-login-magic-form\" class=\"pict-login-form\"><label class=\"pict-login-label\" for=\"pict-login-magic-email\">Email</label><input class=\"pict-login-input\" type=\"email\" id=\"pict-login-magic-email\" name=\"email\" autocomplete=\"email\" placeholder=\"you@example.com\" /><button class=\"pict-login-submit\" type=\"submit\">Email me a sign-in link</button><div class=\"pict-login-alt\"><button type=\"button\" class=\"pict-login-altlink\" id=\"pict-login-show-password\">Use a password instead</button></div></form>"},{"Hash":"Pict-Login-Template-MagicSent","Template":"<div class=\"pict-login-sent\"><div class=\"pict-login-sent-title\">Check your email</div><div class=\"pict-login-sent-body\">If an account matches that address, a one-time sign-in link is on its way. It expires shortly and can be used once.</div><div class=\"pict-login-alt\"><button type=\"button\" class=\"pict-login-altlink\" id=\"pict-login-magic-again\">Use a different email</button></div></div>"},{"Hash":"Pict-Login-Template-Status","Template":"<div class=\"pict-login-status\"><span class=\"pict-login-dot pict-login-dot--on\"></span><span class=\"pict-login-user-label\">Logged in as <strong id=\"pict-login-display-name\"></strong></span><span class=\"pict-login-user-id\" id=\"pict-login-display-id\"></span><button class=\"pict-login-logout-btn\" id=\"pict-login-logout\" type=\"button\">Log out</button></div>"},{"Hash":"Pict-Login-Template-OAuthProviders","Template":"<div class=\"pict-login-oauth\"><div class=\"pict-login-oauth-divider\"><span>or sign in with</span></div><div class=\"pict-login-oauth-buttons\" id=\"pict-login-oauth-buttons\"></div></div>"},{"Hash":"Pict-Login-Template-Error","Template":"<div class=\"pict-login-error-message\">{~D:Record.Message~}</div>"}],// ----- Renderables -----
 "Renderables":[{"RenderableHash":"Login-Container","TemplateHash":"Pict-Login-Template-Wrapper","DestinationAddress":"#Pict-Login-Container"}],// ----- CSS -----
 "CSS":`.pict-login-card
 {
@@ -430,8 +433,48 @@ tmpLoadedViews.sort((a,b)=>{return this.pict.views[a].options.AutoRenderOrdinal-
 {
 	background: #E6F6FE;
 }
+
+/* ----- Magic link (passwordless) ----- */
+.pict-login-alt
+{
+	margin-top: 0.75rem;
+	text-align: center;
+}
+.pict-login-altlink
+{
+	background: none;
+	border: none;
+	padding: 0.25rem;
+	font-size: 0.8rem;
+	font-weight: 600;
+	color: var(--theme-color-brand-primary, #E76F51);
+	cursor: pointer;
+	text-decoration: underline;
+}
+.pict-login-altlink:hover
+{
+	color: var(--theme-color-brand-primary-hover, #C45A3E);
+}
+.pict-login-sent
+{
+	text-align: center;
+	padding: 0.5rem 0;
+}
+.pict-login-sent-title
+{
+	font-weight: 700;
+	font-size: 1rem;
+	margin-bottom: 0.4rem;
+	color: var(--theme-color-text-primary, #264653);
+}
+.pict-login-sent-body
+{
+	font-size: 0.85rem;
+	color: var(--theme-color-text-muted, #666);
+	line-height: 1.4;
+}
 `};},{}],6:[function(require,module,exports){const libPictViewClass=require('pict-view');const _DefaultConfiguration=require('./Pict-Section-Login-DefaultConfiguration.js');class PictSectionLogin extends libPictViewClass{constructor(pFable,pOptions,pServiceHash){let tmpOptions=Object.assign({},_DefaultConfiguration,pOptions);super(pFable,tmpOptions,pServiceHash);// --- State ---
-this.authenticated=false;this.sessionData=null;this.oauthProviders=[];this.initialRenderComplete=false;}// ===== Lifecycle Hooks =====
+this.authenticated=false;this.sessionData=null;this.oauthProviders=[];this.magicLinkMode=false;this.initialRenderComplete=false;}// ===== Lifecycle Hooks =====
 onBeforeInitialize(){return super.onBeforeInitialize();}onAfterRender(pRenderable){// Inject all registered CSS into the DOM
 this.pict.CSSMap.injectCSS();if(!this.initialRenderComplete){this.onAfterInitialRender();this.initialRenderComplete=true;}return super.onAfterRender(pRenderable);}onAfterInitialRender(){// Populate the form (or status) into the wrapper placeholders
 this._updateView();if(this.options.CheckSessionOnLoad){this.checkSession();}if(this.options.ShowOAuthProviders){this.loadOAuthProviders();}}// ===== Public API =====
@@ -454,7 +497,26 @@ this.authenticated=false;this.sessionData=null;this._storeSessionData(null);this
 	 * Fetch available OAuth providers and render buttons.
 	 *
 	 * @param {function} [fCallback] - Optional callback(pError, pProviders)
-	 */loadOAuthProviders(fCallback){if(typeof fCallback!=='function'){fCallback=()=>{};}fetch(this.options.OAuthProvidersEndpoint).then(pResponse=>{return pResponse.json();}).then(pData=>{if(pData&&Array.isArray(pData.Providers)){this.oauthProviders=pData.Providers;this._renderOAuthButtons();}return fCallback(null,this.oauthProviders);}).catch(pError=>{this.log.warn('PictSectionLogin loadOAuthProviders: '+pError.message);return fCallback(pError.message);});}// ===== Overridable Hooks =====
+	 */loadOAuthProviders(fCallback){if(typeof fCallback!=='function'){fCallback=()=>{};}fetch(this.options.OAuthProvidersEndpoint).then(pResponse=>{return pResponse.json();}).then(pData=>{if(pData&&Array.isArray(pData.Providers)){this.oauthProviders=pData.Providers;this._renderOAuthButtons();}return fCallback(null,this.oauthProviders);}).catch(pError=>{this.log.warn('PictSectionLogin loadOAuthProviders: '+pError.message);return fCallback(pError.message);});}// ===== Magic Link (passwordless) =====
+/**
+	 * Request a one-time sign-in link by email. The backend is anti-enumeration (it always reports
+	 * success), so the UI always shows the neutral "check your email" state and never reveals whether
+	 * an account exists.
+	 *
+	 * @param {string} pEmail - The email address to send the link to
+	 * @param {function} [fCallback] - Optional callback(pError, pData)
+	 */requestMagicLink(pEmail,fCallback){if(typeof fCallback!=='function'){fCallback=()=>{};}this._clearError();fetch(this.options.MagicLinkRequestEndpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({Email:pEmail})}).then(pResponse=>pResponse.json()).then(pData=>{this._showMagicSent();this.onMagicLinkSent(pData||{});return fCallback(null,pData);}).catch(pError=>{this.log.error('PictSectionLogin requestMagicLink error: '+pError.message);this._displayError('Could not request a sign-in link.');return fCallback(pError.message);});}/**
+	 * Verify a magic-link token (from the clicked link's route) and sign in. On a 2FA account the
+	 * server returns a challenge envelope instead of a session; that is handed to onMagicLinkChallenge
+	 * so the host can run its second-factor step.
+	 *
+	 * @param {string} pToken - The one-time token carried by the link
+	 * @param {function} [fCallback] - Optional callback(pError, pData)
+	 */verifyMagicLink(pToken,fCallback){if(typeof fCallback!=='function'){fCallback=()=>{};}this._clearError();fetch(this.options.MagicLinkVerifyEndpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({Token:pToken})}).then(pResponse=>pResponse.json()).then(pData=>{if(pData&&pData.LoggedIn){this.authenticated=true;this.sessionData=pData;this._storeSessionData(pData);this._updateView();this.onLoginSuccess(pData);this._solveApp();return fCallback(null,pData);}if(pData&&pData.Challenge){this.onMagicLinkChallenge(pData);return fCallback(null,pData);}let tmpError=pData&&pData.Error?pData.Error:'This sign-in link is no longer valid.';this._displayError(tmpError);this.onLoginFailed(tmpError);return fCallback(tmpError);}).catch(pError=>{this.log.error('PictSectionLogin verifyMagicLink error: '+pError.message);let tmpMessage='Could not verify the sign-in link.';this._displayError(tmpMessage);this.onLoginFailed(tmpMessage);return fCallback(tmpMessage);});}/**
+	 * Switch the card to the magic-link (email) form.
+	 */showMagicLinkForm(){this.magicLinkMode=true;this._clearError();let tmpAreaElements=this.services.ContentAssignment.getElement('#pict-login-form-area');if(tmpAreaElements&&tmpAreaElements.length>0){this._renderFormArea(tmpAreaElements[0]);}}/**
+	 * Switch the card back to the password form.
+	 */showPasswordForm(){this.magicLinkMode=false;this._clearError();let tmpAreaElements=this.services.ContentAssignment.getElement('#pict-login-form-area');if(tmpAreaElements&&tmpAreaElements.length>0){this._renderFormArea(tmpAreaElements[0]);}}// ===== Overridable Hooks =====
 // Developers override these for custom post-login/logout behavior.
 /**
 	 * Called after a successful login.
@@ -471,10 +533,26 @@ this.authenticated=false;this.sessionData=null;this._storeSessionData(null);this
 	 * Called after a session check completes.
 	 * @param {object|null} pSessionData - The session data, or null on error
 	 */onSessionChecked(pSessionData){// Override in subclass or instance
+}/**
+	 * Called after a magic-link request was sent (the neutral "check your email" state is already shown).
+	 * @param {object} pData - The server response
+	 */onMagicLinkSent(pData){// Override in subclass or instance
+}/**
+	 * Called when verifying a magic link returns a second-factor challenge instead of a session.
+	 * The host runs its 2FA step with the challenge envelope (ChallengeToken, Channel, ...).
+	 * @param {object} pChallenge - The challenge envelope from the server
+	 */onMagicLinkChallenge(pChallenge){// Override in subclass or instance
 }// ===== Internal Helpers =====
 /**
 	 * Wire up DOM event handlers on the login form and logout button.
-	 */_wireFormEvents(){let tmpFormElements=this.services.ContentAssignment.getElement('#pict-login-form');if(tmpFormElements&&tmpFormElements.length>0){let tmpForm=tmpFormElements[0];tmpForm.addEventListener('submit',pEvent=>{pEvent.preventDefault();let tmpUsernameInput=tmpForm.querySelector('#pict-login-username');let tmpPasswordInput=tmpForm.querySelector('#pict-login-password');let tmpUsername=tmpUsernameInput?tmpUsernameInput.value:'';let tmpPassword=tmpPasswordInput?tmpPasswordInput.value:'';if(!tmpUsername){this._displayError('Please enter a username.');return;}this.login(tmpUsername,tmpPassword);});}let tmpLogoutElements=this.services.ContentAssignment.getElement('#pict-login-logout');if(tmpLogoutElements&&tmpLogoutElements.length>0){tmpLogoutElements[0].addEventListener('click',()=>{this.logout();});}}/**
+	 */_wireFormEvents(){let tmpFormElements=this.services.ContentAssignment.getElement('#pict-login-form');if(tmpFormElements&&tmpFormElements.length>0){let tmpForm=tmpFormElements[0];tmpForm.addEventListener('submit',pEvent=>{pEvent.preventDefault();let tmpUsernameInput=tmpForm.querySelector('#pict-login-username');let tmpPasswordInput=tmpForm.querySelector('#pict-login-password');let tmpUsername=tmpUsernameInput?tmpUsernameInput.value:'';let tmpPassword=tmpPasswordInput?tmpPasswordInput.value:'';if(!tmpUsername){this._displayError('Please enter a username.');return;}this.login(tmpUsername,tmpPassword);});}let tmpShowMagicElements=this.services.ContentAssignment.getElement('#pict-login-show-magic');if(tmpShowMagicElements&&tmpShowMagicElements.length>0){tmpShowMagicElements[0].addEventListener('click',()=>{this.showMagicLinkForm();});}let tmpLogoutElements=this.services.ContentAssignment.getElement('#pict-login-logout');if(tmpLogoutElements&&tmpLogoutElements.length>0){tmpLogoutElements[0].addEventListener('click',()=>{this.logout();});}}/**
+	 * Render the password form (plus the magic-link toggle when ShowMagicLink is set) or the magic-link
+	 * form into the form area, then wire its events. Mode is driven by this.magicLinkMode.
+	 */_renderFormArea(pFormArea){if(this.magicLinkMode){pFormArea.innerHTML=this.pict.parseTemplateByHash('Pict-Login-Template-MagicForm',{});this._wireMagicEvents();return;}let tmpHTML=this.pict.parseTemplateByHash('Pict-Login-Template-Form',{});if(this.options.ShowMagicLink){tmpHTML+=this.pict.parseTemplateByHash('Pict-Login-Template-MagicToggle',{});}pFormArea.innerHTML=tmpHTML;this._wireFormEvents();}/**
+	 * Wire the magic-link form submit and its "use a password instead" toggle.
+	 */_wireMagicEvents(){let tmpFormElements=this.services.ContentAssignment.getElement('#pict-login-magic-form');if(tmpFormElements&&tmpFormElements.length>0){let tmpForm=tmpFormElements[0];tmpForm.addEventListener('submit',pEvent=>{pEvent.preventDefault();let tmpEmailInput=tmpForm.querySelector('#pict-login-magic-email');let tmpEmail=tmpEmailInput?String(tmpEmailInput.value||'').trim():'';if(!tmpEmail||tmpEmail.indexOf('@')<1){this._displayError('Please enter a valid email.');return;}this.requestMagicLink(tmpEmail);});let tmpBack=tmpForm.querySelector('#pict-login-show-password');if(tmpBack){tmpBack.addEventListener('click',()=>{this.showPasswordForm();});}}}/**
+	 * Replace the form area with the neutral "check your email" state.
+	 */_showMagicSent(){let tmpAreaElements=this.services.ContentAssignment.getElement('#pict-login-form-area');if(!tmpAreaElements||tmpAreaElements.length<1){return;}let tmpArea=tmpAreaElements[0];tmpArea.innerHTML=this.pict.parseTemplateByHash('Pict-Login-Template-MagicSent',{});let tmpAgain=tmpArea.querySelector('#pict-login-magic-again');if(tmpAgain){tmpAgain.addEventListener('click',()=>{this.showMagicLinkForm();});}}/**
 	 * Show an error message in the error area.
 	 * @param {string} pMessage - The error text
 	 */_displayError(pMessage){let tmpErrorElements=this.services.ContentAssignment.getElement('#pict-login-error');if(tmpErrorElements&&tmpErrorElements.length>0){let tmpErrorEl=tmpErrorElements[0];tmpErrorEl.textContent=pMessage;tmpErrorEl.style.display='block';}}/**
@@ -487,8 +565,8 @@ if(tmpFormAreaElements&&tmpFormAreaElements.length>0){tmpFormAreaElements[0].sty
 let tmpStatusHTML=this.pict.parseTemplateByHash('Pict-Login-Template-Status',{});tmpStatusArea.innerHTML=tmpStatusHTML;// Populate display values
 let tmpDisplayName='';let tmpDisplayID='';if(this.sessionData.UserRecord){tmpDisplayName=this.sessionData.UserRecord.FullName||this.sessionData.UserRecord.LoginID||this.sessionData.UserRecord.Email||'';tmpDisplayID=this.sessionData.UserRecord.IDUser||this.sessionData.UserID||'';}else if(this.sessionData.UserID){tmpDisplayID=this.sessionData.UserID;}let tmpNameElements=tmpStatusArea.querySelectorAll('#pict-login-display-name');if(tmpNameElements.length>0){tmpNameElements[0].textContent=tmpDisplayName;}let tmpIDElements=tmpStatusArea.querySelectorAll('#pict-login-display-id');if(tmpIDElements.length>0){if(tmpDisplayID){tmpIDElements[0].textContent='ID '+tmpDisplayID;}else{tmpIDElements[0].style.display='none';}}// Wire logout button
 let tmpLogoutBtn=tmpStatusArea.querySelector('#pict-login-logout');if(tmpLogoutBtn){tmpLogoutBtn.addEventListener('click',()=>{this.logout();});}}this._clearError();}else{// --- Unauthenticated: show form, hide status ---
-if(tmpStatusAreaElements&&tmpStatusAreaElements.length>0){tmpStatusAreaElements[0].style.display='none';tmpStatusAreaElements[0].innerHTML='';}if(tmpFormAreaElements&&tmpFormAreaElements.length>0){let tmpFormArea=tmpFormAreaElements[0];tmpFormArea.style.display='block';// Re-render form if empty
-if(!tmpFormArea.querySelector('#pict-login-form')){let tmpFormHTML=this.pict.parseTemplateByHash('Pict-Login-Template-Form',{});tmpFormArea.innerHTML=tmpFormHTML;this._wireFormEvents();}}if(tmpOAuthAreaElements&&tmpOAuthAreaElements.length>0){if(this.options.ShowOAuthProviders&&this.oauthProviders.length>0){tmpOAuthAreaElements[0].style.display='block';}else{tmpOAuthAreaElements[0].style.display='none';}}}}/**
+if(tmpStatusAreaElements&&tmpStatusAreaElements.length>0){tmpStatusAreaElements[0].style.display='none';tmpStatusAreaElements[0].innerHTML='';}if(tmpFormAreaElements&&tmpFormAreaElements.length>0){let tmpFormArea=tmpFormAreaElements[0];tmpFormArea.style.display='block';// Re-render the form (password or magic-link) if nothing is rendered yet.
+if(!tmpFormArea.querySelector('#pict-login-form')&&!tmpFormArea.querySelector('#pict-login-magic-form')&&!tmpFormArea.querySelector('.pict-login-sent')){this._renderFormArea(tmpFormArea);}}if(tmpOAuthAreaElements&&tmpOAuthAreaElements.length>0){if(this.options.ShowOAuthProviders&&this.oauthProviders.length>0){tmpOAuthAreaElements[0].style.display='block';}else{tmpOAuthAreaElements[0].style.display='none';}}}}/**
 	 * Render OAuth provider buttons into the OAuth area.
 	 */_renderOAuthButtons(){let tmpOAuthAreaElements=this.services.ContentAssignment.getElement('#pict-login-oauth-area');if(!tmpOAuthAreaElements||tmpOAuthAreaElements.length<1){return;}if(!this.oauthProviders||this.oauthProviders.length<1){tmpOAuthAreaElements[0].style.display='none';return;}// Render the OAuth container template
 let tmpOAuthHTML=this.pict.parseTemplateByHash('Pict-Login-Template-OAuthProviders',{});tmpOAuthAreaElements[0].innerHTML=tmpOAuthHTML;tmpOAuthAreaElements[0].style.display='block';// Build individual provider buttons
