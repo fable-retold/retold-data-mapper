@@ -16,6 +16,7 @@ const libPath = require('path');
 const libFs = require('fs');
 const libMeadowFilterTranslator = require('./DataMapper-MeadowFilter-Translator.js');
 const libKeyHashGUID = require('./DataMapper-KeyHashGUID.js');
+const libRunStamp = require('./DataMapper-RunStamp.js');
 
 const defaultConnectionBridgeOptions = (
 	{
@@ -2696,6 +2697,13 @@ class DataMapperConnectionBridge extends libFableServiceProviderBase
 		let tmpProjection    = tmpCfg.Projection || null;
 		let tmpHashSeed      = (pOperation.Hash || ('operation-' + pOperation.IDOperationConfig));
 		let tmpName          = pOperation.Name || ('Clone ' + (pOperation.Hash || pOperation.IDOperationConfig));
+		let tmpStreamConfig  = tmpCfg.GUIDKey
+			? { Projection: tmpProjection, GUIDKey: tmpCfg.GUIDKey }
+			: { Projection: tmpProjection, GUIDTemplate: tmpGUIDTemplate };
+		if (tmpCfg.RunStamp)
+		{
+			tmpStreamConfig.RunStamp = tmpCfg.RunStamp;
+		}
 
 		return {
 			Name: tmpName,
@@ -2738,9 +2746,7 @@ class DataMapperConnectionBridge extends libFableServiceProviderBase
 						// to the same GUID and the upserts overwrite a single
 						// row. Same trick the typed-op compilers use for the
 						// Aggregate/Histogram/Intersect Settings.)
-						OperationConfiguration: JSON.stringify(tmpCfg.GUIDKey
-							? { Projection: tmpProjection, GUIDKey: tmpCfg.GUIDKey }
-							: { Projection: tmpProjection, GUIDTemplate: tmpGUIDTemplate }),
+						OperationConfiguration: JSON.stringify(tmpStreamConfig),
 						AffinityKey:          this._selfBeaconName(),
 						RequireAffinityMatch: true
 					  }
@@ -3380,6 +3386,14 @@ class DataMapperConnectionBridge extends libFableServiceProviderBase
 				// passes the source record through as-is). A GUIDTemplate or a
 				// GUIDKey is required so the destination upsert key is
 				// deterministic.
+				if ((tmpCfg.RunStamp !== undefined) && (tmpCfg.RunStamp !== null))
+				{
+					let tmpRunStampError = libRunStamp.validateRunStampConfig(tmpCfg.RunStamp);
+					if (tmpRunStampError)
+					{
+						return new Error(`PassthroughClone: ${tmpRunStampError.message}`);
+					}
+				}
 				if ((tmpCfg.GUIDKey !== undefined) && (tmpCfg.GUIDKey !== null))
 				{
 					if (tmpCfg.GUIDTemplate)

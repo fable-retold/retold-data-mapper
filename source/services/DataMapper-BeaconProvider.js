@@ -37,6 +37,7 @@ const libCrypto                   = require('crypto');
 // that have no /FilteredTo/ URL to splice the string into.
 const { translateFilterExpression } = require('./DataMapper-MeadowFilter-Translator.js');
 const libKeyHashGUID = require('./DataMapper-KeyHashGUID.js');
+const libRunStamp = require('./DataMapper-RunStamp.js');
 
 // In-memory row-count guard. The four typed transforms hold their
 // input set fully in memory (the architecture supports swapping in a
@@ -1140,7 +1141,7 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 							{ Name: 'TargetConnectionHash', DataType: 'String', Required: true, Description: 'URL slug of the target connection' },
 							{ Name: 'TargetEntity',         DataType: 'String', Required: true, Description: 'Target entity/table name. Bulk-upsert URL will be /1.0/<TargetConnectionHash>/<TargetEntity>/Upserts.' },
 							{ Name: 'GUIDName',             DataType: 'String', Required: true, Description: 'Destination GUID column (e.g. GUIDCustomerMirror). Each chunk-record\'s value for this column is set from OperationConfiguration.GUIDTemplate before upsert; meadow uses it as the upsert key.' },
-							{ Name: 'OperationConfiguration', DataType: 'Object', Required: true, Description: '{ GUIDTemplate | GUIDKey, Projection? }. GUIDTemplate is the destination GUID format-string ({~D:Record.IDCustomer~} tokens are substituted per source record). GUIDKey { Columns, Prefix?, Rule?, Length? } instead hashes the source record\'s key columns (see DataMapper-KeyHashGUID.js); give one or the other. Projection is optional — if absent the source record passes through as-is. Bundled here so UV\'s settings resolver doesn\'t template-strip the placeholders before the handler runs.' },
+							{ Name: 'OperationConfiguration', DataType: 'Object', Required: true, Description: '{ GUIDTemplate | GUIDKey, Projection?, RunStamp? }. GUIDTemplate is the destination GUID format-string ({~D:Record.IDCustomer~} tokens are substituted per source record). GUIDKey { Columns, Prefix?, Rule?, Length? } instead hashes the source record\'s key columns (see DataMapper-KeyHashGUID.js); give one or the other. RunStamp { Column, OnCollision? } writes the work item\'s identity into Column on every row and, at the end, counts the target rows carrying it: fewer than were written means records shared a GUID (see DataMapper-RunStamp.js). Projection is optional — if absent the source record passes through as-is. Bundled here so UV\'s settings resolver doesn\'t template-strip the placeholders before the handler runs.' },
 							{ Name: 'BatchSize',            DataType: 'Number', Required: false, Description: 'Records per pull/upsert batch (default 500). The pull-write pair fires once per batch.' },
 							{ Name: 'SortField',            DataType: 'String', Required: false, Description: 'Source sort column for stable pagination. Defaults to "ID<SourceEntity>". Pass empty string to disable (e.g. for synth-databeacon, which doesn\'t implement /FilteredTo).' },
 							{ Name: 'FilterExpression',     DataType: 'String', Required: false, Description: 'Meadow filter to apply on the source pull (e.g. FBV~Status~EQ~Active).' },
@@ -1191,6 +1192,31 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 								{
 									return fHandlerCallback(new Error(`CloneStream: ${pGUIDKeyError.message}`));
 								}
+							}
+
+							let tmpRunStamp = null;
+							if (tmpOpCfg && (tmpOpCfg.RunStamp !== undefined) && (tmpOpCfg.RunStamp !== null))
+							{
+								let tmpRunStampError = libRunStamp.validateRunStampConfig(tmpOpCfg.RunStamp);
+								if (tmpRunStampError)
+								{
+									return fHandlerCallback(new Error(`CloneStream: ${tmpRunStampError.message}`));
+								}
+								if ((parseInt(tmpOpCfg.ChunkSize, 10) || 0) > 0)
+								{
+									return fHandlerCallback(new Error('CloneStream: RunStamp counts target rows, which a chunked write does not produce; give RunStamp or ChunkSize, not both.'));
+								}
+								let tmpStampValue = libRunStamp.getRunStampValue(pWorkItem);
+								if (!tmpStampValue)
+								{
+									return fHandlerCallback(new Error('CloneStream: RunStamp needs the work item\'s identity (WorkItemHash or RunID) and this work item carries neither.'));
+								}
+								tmpRunStamp =
+								{
+									Column: tmpOpCfg.RunStamp.Column,
+									OnCollision: tmpOpCfg.RunStamp.OnCollision || libRunStamp.DEFAULT_ON_COLLISION,
+									Value: tmpStampValue
+								};
 							}
 
 							// Sort filter for stable pagination (postgres LIMIT/OFFSET
@@ -1306,6 +1332,10 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 								{
 									tmpOut[tmpGUIDName] = fResolveGUIDKey(pSrcRec);
 								}
+								if (tmpRunStamp)
+								{
+									tmpOut[tmpRunStamp.Column] = tmpRunStamp.Value;
+								}
 								return tmpOut;
 							};
 
@@ -1393,7 +1423,63 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 										tmpOutputs.ErrorLog = tmpErrorLog.slice(0, 50);
 									}
 								}
-								return fHandlerCallback(null, { Outputs: tmpOutputs, Log: [ tmpLog ] });
+								if (!tmpRunStamp)
+								{
+									return fHandlerCallback(null, { Outputs: tmpOutputs, Log: [ tmpLog ] });
+								}
+								return fCheckRunStamp(tmpOutputs, tmpLog);
+							};
+
+							// The target count for this run's stamp, against what the
+							// run wrote. Runs after the last write has settled.
+							let fCheckRunStamp = (pOutputs, pLog) =>
+							{
+								pOutputs.RunStamp = tmpRunStamp.Value;
+								tmpSelf._dispatch(
+									{
+										Capability:  'MeadowProxy',
+										Action:      'Request',
+										Settings:    { Method: 'GET', Path: libRunStamp.getStampCountPath(tmpTargetConn, tmpTargetEntity, tmpRunStamp.Column, tmpRunStamp.Value), Body: '', RemoteUser: '', Session: tmpForwardSession },
+										AffinityKey: tmpTargetBeacon,
+										RequireAffinityMatch: true,
+										TimeoutMs:   120000
+									},
+									(pCountErr, pCountResult) =>
+									{
+										let tmpCountOut = (pCountResult && pCountResult.Outputs) || {};
+										let tmpCountBody = tmpCountOut.Body;
+										if (typeof tmpCountBody === 'string')
+										{
+											try
+											{
+												tmpCountBody = JSON.parse(tmpCountBody);
+											}
+											catch (pParseError)
+											{
+												tmpCountBody = {};
+											}
+										}
+										let tmpStamped = parseInt((tmpCountBody || {}).Count, 10);
+										if (pCountErr || ((typeof tmpCountOut.Status === 'number') && (tmpCountOut.Status >= 400)) || isNaN(tmpStamped))
+										{
+											let tmpWhy = pCountErr ? (pCountErr.message || String(pCountErr)) : `HTTP ${tmpCountOut.Status}`;
+											return fHandlerCallback(new Error(`CloneStream: ${tmpTargetEntity} on [${tmpTargetBeacon}]: wrote ${pOutputs.Written} record(s) but could not count the rows stamped [${tmpRunStamp.Value}] in ${tmpRunStamp.Column} (${tmpWhy}); check that the target has that column. The duplicate check did not run.`));
+										}
+										let tmpVerdict = libRunStamp.judgeStampCount(pOutputs.Written, tmpStamped);
+										pOutputs.Stamped = tmpStamped;
+										pOutputs.Collapsed = tmpVerdict.Collapsed;
+										if (!tmpVerdict.Problem)
+										{
+											return fHandlerCallback(null, { Outputs: pOutputs, Log: [ pLog, `${tmpStamped} row(s) carry stamp [${tmpRunStamp.Value}].` ] });
+										}
+										if ((tmpVerdict.Collapsed > 0) && (tmpRunStamp.OnCollision === 'Fail'))
+										{
+											return fHandlerCallback(new Error(`CloneStream: ${tmpSourceEntity} → ${tmpTargetEntity}: ${tmpVerdict.Problem}`));
+										}
+										tmpErrorLog.push({ Phase: 'RunStamp', Error: tmpVerdict.Problem });
+										pOutputs.ErrorLog = tmpErrorLog.slice(0, 50);
+										return fHandlerCallback(null, { Outputs: pOutputs, Log: [ pLog, `${tmpSourceEntity} → ${tmpTargetEntity}: ${tmpVerdict.Problem}` ] });
+									});
 							};
 
 							// Terminating on a zero read rather than a short one still
