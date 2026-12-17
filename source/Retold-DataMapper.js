@@ -419,15 +419,24 @@ class RetoldDataMapper extends libFableServiceProviderBase
 					return fInitCallback();
 				}
 
-				this.connectUltravisor(tmpURL, this.options.Ultravisor.BeaconName, this.options.Ultravisor.Password || '',
-					(pError) =>
-					{
-						if (pError)
+				// A refused or unfinished registration is retried with backoff in the
+				// background; initialization does not wait for the retries.
+				let tmpRetryDelayMs = 10000;
+				let fAutoConnect = (fDone) =>
+				{
+					this.connectUltravisor(tmpURL, this.options.Ultravisor.BeaconName, this.options.Ultravisor.Password || '',
+						(pError) =>
 						{
-							this.fable.log.warn(`Auto-connect to Ultravisor failed: ${pError.message || pError}`);
-						}
-						return fInitCallback();
-					});
+							if (pError)
+							{
+								this.fable.log.warn(`Auto-connect to Ultravisor failed: ${pError.message || pError}; retrying in ${tmpRetryDelayMs / 1000}s.`);
+								setTimeout(() => fAutoConnect(() => {}), tmpRetryDelayMs).unref();
+								tmpRetryDelayMs = Math.min(tmpRetryDelayMs * 2, 300000);
+							}
+							return fDone();
+						});
+				};
+				fAutoConnect(fInitCallback);
 			});
 
 		tmpAnticipate.wait(
@@ -489,6 +498,8 @@ class RetoldDataMapper extends libFableServiceProviderBase
 				// Needs ultravisor-beacon >= 1.0.3.
 				UserName: tmpUserName,
 				Password: tmpPassword,
+				JoinSecret: (this.options.Ultravisor && typeof this.options.Ultravisor.JoinSecret === 'string') ? this.options.Ultravisor.JoinSecret : '',
+				FailStartOnRejection: (this.options.Ultravisor && this.options.Ultravisor.FailStartOnRejection === true),
 				MaxConcurrent: tmpMaxConcurrent,
 				StagingPath: process.cwd()
 			});

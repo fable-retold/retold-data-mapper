@@ -70,6 +70,7 @@ let _CLIUltravisorURL = '';
 let _CLIBeaconName = 'retold-data-mapper';
 let _CLIUserName = '';
 let _CLIBeaconPassword = '';
+let _CLIJoinSecret = '';
 let _CLIMaxConcurrent = null;
 let _CLIVerbose = false;
 
@@ -106,6 +107,8 @@ let tmpEnvBeaconUser = _envOrFile('RETOLD_DATA_MAPPER_BEACON_USER');
 if (tmpEnvBeaconUser) { _CLIUserName = tmpEnvBeaconUser; }
 let tmpEnvBeaconPassword = _envOrFile('RETOLD_DATA_MAPPER_BEACON_PASSWORD');
 if (tmpEnvBeaconPassword) { _CLIBeaconPassword = tmpEnvBeaconPassword; }
+let tmpEnvJoinSecret = _envOrFile('RETOLD_DATA_MAPPER_BEACON_JOIN_SECRET');
+if (tmpEnvJoinSecret) { _CLIJoinSecret = tmpEnvJoinSecret; }
 let tmpEnvMaxConcurrent = _envOrFile('RETOLD_DATA_MAPPER_MAX_CONCURRENT');
 if (tmpEnvMaxConcurrent) { _CLIMaxConcurrent = parseInt(tmpEnvMaxConcurrent, 10); }
 
@@ -175,6 +178,10 @@ for (let i = 0; i < tmpArgs.length; i++)
 	{
 		if (tmpArgs[i + 1]) { _CLIBeaconPassword = tmpArgs[i + 1]; i++; }
 	}
+	else if (tmpArg === '--join-secret')
+	{
+		if (tmpArgs[i + 1]) { _CLIJoinSecret = tmpArgs[i + 1]; i++; }
+	}
 	else if (tmpArg === '--user' || tmpArg === '-U')
 	{
 		// HTTP-auth username for the dispatcher's /1.0/Authenticate POST.
@@ -236,6 +243,8 @@ Options:
                           the beacon is "<svc>-data-mapper" but the auth-
                           beacon user account is the operator's email).
   --password, -w <secret> Beacon auth password for the Ultravisor connection
+  --join-secret <secret>  Credential presented when registering with a
+                          non-promiscuous Ultravisor (sent only when set)
   --max-concurrent <n>    Max concurrent beacon work items (default: 5)
   --log, -l [path]        Write log output to a file
   --verbose, -v           Verbose logging
@@ -254,6 +263,8 @@ Environment variables (CLI flags take precedence):
                                        beacon user account differs from the
                                        beacon's mesh handle.
   RETOLD_DATA_MAPPER_BEACON_PASSWORD   Auth password for the beacon connection
+  RETOLD_DATA_MAPPER_BEACON_JOIN_SECRET  Join credential for a non-promiscuous
+                                       Ultravisor (sent on registration only when set)
   RETOLD_DATA_MAPPER_MAX_CONCURRENT    Max concurrent work items (default: 5)
 
   Any secret-bearing var also accepts a *_FILE suffix that points to a
@@ -330,6 +341,10 @@ if (!_CLIBeaconPassword)
 	_CLIBeaconPassword = process.env.DATAMAPPER_BEACON_PASSWORD
 		|| (_Settings.Ultravisor && _Settings.Ultravisor.Password)
 		|| '';
+}
+if (!_CLIJoinSecret)
+{
+	_CLIJoinSecret = (_Settings.Ultravisor && _Settings.Ultravisor.JoinSecret) || '';
 }
 if (!_CLIUserName)
 {
@@ -425,6 +440,8 @@ function commandServe()
 					BeaconName: _CLIBeaconName,
 					UserName: _CLIUserName,
 					Password: _CLIBeaconPassword,
+					JoinSecret: _CLIJoinSecret,
+					FailStartOnRejection: true,
 					MaxConcurrent: _CLIMaxConcurrent || 5
 				}
 		});
