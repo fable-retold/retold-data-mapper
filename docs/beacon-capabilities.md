@@ -77,6 +77,21 @@ Two source records that resolve to the same GUID land as one row: the second ups
 - The outputs also carry `RunStamp` and `Stamped`. A later pass can use the stamp to find rows the latest complete run did not write.
 - `RunStamp` can't be combined with `ChunkSize`: a chunked write stores records inside chunk rows, so there are no per-record target rows to count.
 
+#### Keeping a mirror in step with a changing source
+
+By default the clone pages by offset (`/<begin>/<cap>`). That is only exact on a source nobody is writing to: a row inserted or deleted behind the cursor shifts every later page by one, so a row is read twice or never. With `RunStamp` the double read shows up as a collision; the missed row does not show up at all. These `OperationConfiguration` settings make a repeated clone a sync (helpers in `DataMapper-SyncPaging.js`):
+
+| Setting | Description |
+|---------|-------------|
+| `Paging: 'Keyset'` | Read in key order by seeking past the last key read instead of skipping rows. `SortField` names the key columns, which must identify a row and hold a value on every row. A row present for the whole pass is read exactly once. A key value containing `~` cannot be put in a filter and stops the run; use offset paging for that table. A key stored at more precision than it reads back (a sub-millisecond timestamp) is handled: a record identical to one in the previous read is skipped, and `Outputs.KeysetRepeats` counts them. |
+| `ChangeColumn` | A source column (or pseudo-column, such as Oracle's `ORA_ROWSCN`) whose value grows whenever a row changes. Before the pass, the run reads its maximum through `DataBeaconAccess:Aggregate` and reports it as `Outputs.ChangeToken`; if that read fails, nothing is written. After a full pass, a catch-up pass reads the rows with `ChangeColumn > ChangeToken`, which covers rows changed while the pass ran (`Outputs.CatchUp`). The stamp count is checked on the full pass only, because the catch-up pass rewrites rows the full pass already stamped. |
+| `ChangedSince` (setting, from the trigger's `Parameters.ChangedSince`) | A `ChangeToken` from an earlier run. The run reads only the rows changed since, and reports a new token. It does not sweep. An unresolved or empty value means a full pass. |
+| `Sweep: true` | Needs `Keyset` and `RunStamp`. After a full pass with no write errors and no collisions, remove (meadow's soft delete) the target rows that do not carry this run's stamp: the rows no longer in the source. The sweep is refused, and removes nothing, when it would remove more than `SweepLimitPercent` (default 5) of the rows written, with a floor of 50, or when the pass read no rows at all. `Outputs.Swept` counts the rows removed. |
+| `ReviveDeleted: true` | A key that comes back after its row was removed fails its upsert on the GUID's unique index, because the upsert does not see removed rows. With this set, the run undeletes the removed row and writes the record again (`Outputs.Revived`). |
+| `DispatchAttempts` | Attempts for a read, a count or an upsert after a transient failure: a connection reset, a socket hang-up, a timeout, or a 502/503/504. Default 3, with exponential backoff and jitter. Each is safe to replay, since an upsert is keyed by GUID. `Outputs.Retries` counts the replays. |
+
+None of these combine with `ChunkSize`. A source that is synced on a schedule does a full pass with `Sweep` now and then, and in between runs given the last `ChangeToken` as `ChangedSince`. A row deleted from the source is removed from the mirror at the next full pass.
+
 ### AggregateStream
 
 A streaming-layout aggregation that pushes the `GROUP BY` into the source database (`DataBeaconAccess:Aggregate`), receives the small result set, and chunked-writes it to the target. Memory ceiling is the result set, never the source. (Used by the `SQLAggregate` operation type.)

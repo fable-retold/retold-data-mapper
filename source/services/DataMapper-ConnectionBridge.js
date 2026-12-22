@@ -17,6 +17,7 @@ const libFs = require('fs');
 const libMeadowFilterTranslator = require('./DataMapper-MeadowFilter-Translator.js');
 const libKeyHashGUID = require('./DataMapper-KeyHashGUID.js');
 const libRunStamp = require('./DataMapper-RunStamp.js');
+const libSyncPaging = require('./DataMapper-SyncPaging.js');
 
 const defaultConnectionBridgeOptions = (
 	{
@@ -2704,6 +2705,13 @@ class DataMapperConnectionBridge extends libFableServiceProviderBase
 		{
 			tmpStreamConfig.RunStamp = tmpCfg.RunStamp;
 		}
+		for (let tmpKey of [ 'Paging', 'ChangeColumn', 'Sweep', 'SweepLimitPercent', 'ReviveDeleted', 'DispatchAttempts' ])
+		{
+			if (tmpCfg[tmpKey] !== undefined)
+			{
+				tmpStreamConfig[tmpKey] = tmpCfg[tmpKey];
+			}
+		}
 
 		return {
 			Name: tmpName,
@@ -2747,6 +2755,8 @@ class DataMapperConnectionBridge extends libFableServiceProviderBase
 						// row. Same trick the typed-op compilers use for the
 						// Aggregate/Histogram/Intersect Settings.)
 						OperationConfiguration: JSON.stringify(tmpStreamConfig),
+						// Resolved per run from the trigger's Parameters.ChangedSince.
+						ChangedSince:         tmpCfg.ChangeColumn ? '{~D:Record.Operation.ChangedSince~}' : '',
 						AffinityKey:          this._selfBeaconName(),
 						RequireAffinityMatch: true
 					  }
@@ -3393,6 +3403,10 @@ class DataMapperConnectionBridge extends libFableServiceProviderBase
 					{
 						return new Error(`PassthroughClone: ${tmpRunStampError.message}`);
 					}
+				}
+				if (libSyncPaging.validateSyncConfig(tmpCfg, tmpCfg.SortField))
+				{
+					return new Error(`PassthroughClone: ${libSyncPaging.validateSyncConfig(tmpCfg, tmpCfg.SortField).message}`);
 				}
 				if ((tmpCfg.GUIDKey !== undefined) && (tmpCfg.GUIDKey !== null))
 				{

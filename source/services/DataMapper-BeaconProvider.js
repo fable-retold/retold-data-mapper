@@ -38,6 +38,7 @@ const libCrypto                   = require('crypto');
 const { translateFilterExpression } = require('./DataMapper-MeadowFilter-Translator.js');
 const libKeyHashGUID = require('./DataMapper-KeyHashGUID.js');
 const libRunStamp = require('./DataMapper-RunStamp.js');
+const libSyncPaging = require('./DataMapper-SyncPaging.js');
 
 // In-memory row-count guard. The four typed transforms hold their
 // input set fully in memory (the architecture supports swapping in a
@@ -564,6 +565,52 @@ function _isRetryableWriteFailure(pErrorMessage, pStatus)
 		}
 	}
 	return false;
+}
+
+/**
+ * Decide whether a failed CloneStream read or upsert is worth another attempt.
+ * Both are idempotent (a read, or an upsert keyed by GUID), so a dropped
+ * connection or a dispatch that timed out waiting on a reconnecting beacon is
+ * replayed as well as the transport failures a bulk write retries.
+ *
+ * @param {string} pErrorMessage - the dispatch error message
+ * @param {number} [pStatus] - the HTTP status when the request reached the server
+ * @return {boolean} true when the request can be replayed
+ */
+function _isRetryableStreamFailure(pErrorMessage, pStatus)
+{
+	if (_isRetryableWriteFailure(pErrorMessage, pStatus))
+	{
+		return true;
+	}
+	if ((typeof pStatus === 'number') && (pStatus > 0))
+	{
+		return false;
+	}
+	return /socket hang up|timed? ?out/i.test(String(pErrorMessage || ''));
+}
+
+/**
+ * Find a source connection in a ListConnections answer by its name or its
+ * URL-sanitized form.
+ *
+ * @param {Array<object>} pConnections - the beacon's connections
+ * @param {string} pName - the configured connection name
+ * @return {object|null} the matching connection, or null
+ */
+function _findConnectionByName(pConnections, pName)
+{
+	let tmpConnections = Array.isArray(pConnections) ? pConnections : [];
+	for (let i = 0; i < tmpConnections.length; i++)
+	{
+		let tmpName = tmpConnections[i] && tmpConnections[i].Name;
+		let tmpSanitized = (typeof tmpName === 'string') ? tmpName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') : '';
+		if ((tmpName === pName) || (tmpSanitized === pName))
+		{
+			return tmpConnections[i].IDBeaconConnection ? tmpConnections[i] : null;
+		}
+	}
+	return null;
 }
 
 /**
@@ -1143,14 +1190,17 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 							{ Name: 'TargetConnectionHash', DataType: 'String', Required: true, Description: 'URL slug of the target connection' },
 							{ Name: 'TargetEntity',         DataType: 'String', Required: true, Description: 'Target entity/table name. Bulk-upsert URL will be /1.0/<TargetConnectionHash>/<TargetEntity>/Upserts.' },
 							{ Name: 'GUIDName',             DataType: 'String', Required: true, Description: 'Destination GUID column (e.g. GUIDCustomerMirror). Each chunk-record\'s value for this column is set from OperationConfiguration.GUIDTemplate before upsert; meadow uses it as the upsert key.' },
-							{ Name: 'OperationConfiguration', DataType: 'Object', Required: true, Description: '{ GUIDTemplate | GUIDKey, Projection?, RunStamp? }. GUIDTemplate is the destination GUID format-string ({~D:Record.IDCustomer~} tokens are substituted per source record). GUIDKey { Columns, Prefix?, Rule?, Length? } instead hashes the source record\'s key columns (see DataMapper-KeyHashGUID.js); give one or the other. RunStamp { Column, OnCollision? } writes the work item\'s identity into Column on every row and, at the end, counts the target rows carrying it: fewer than were written means records shared a GUID (see DataMapper-RunStamp.js). Projection is optional — if absent the source record passes through as-is. Bundled here so UV\'s settings resolver doesn\'t template-strip the placeholders before the handler runs.' },
+							{ Name: 'OperationConfiguration', DataType: 'Object', Required: true, Description: '{ GUIDTemplate | GUIDKey, Projection?, RunStamp?, Paging?, ChangeColumn?, Sweep?, SweepLimitPercent?, ReviveDeleted?, DispatchAttempts? }. GUIDTemplate is the destination GUID format-string ({~D:Record.IDCustomer~} tokens are substituted per source record). GUIDKey { Columns, Prefix?, Rule?, Length? } instead hashes the source record\'s key columns (see DataMapper-KeyHashGUID.js); give one or the other. RunStamp { Column, OnCollision? } writes the work item\'s identity into Column on every row and, at the end, counts the target rows carrying it: fewer than were written means records shared a GUID (see DataMapper-RunStamp.js). Paging "Keyset" seeks past the last key read (SortField names the key columns) instead of skipping OFFSET rows. ChangeColumn names a source column that grows whenever a row changes: its maximum is read before the pass and reported as ChangeToken, and a full pass ends with a catch-up pass over the rows changed since. Sweep (Keyset + RunStamp) removes target rows a clean full pass did not stamp, up to SweepLimitPercent of the rows written (default 5). ReviveDeleted undeletes a removed target row whose key comes back. DispatchAttempts (default 3) replays a read or upsert after a transient failure. See DataMapper-SyncPaging.js. Projection is optional — if absent the source record passes through as-is. Bundled here so UV\'s settings resolver doesn\'t template-strip the placeholders before the handler runs.' },
 							{ Name: 'BatchSize',            DataType: 'Number', Required: false, Description: 'Records per pull/upsert batch (default 500). The pull-write pair fires once per batch.' },
 							{ Name: 'SortField',            DataType: 'String', Required: false, Description: 'Source sort column for stable pagination. Defaults to "ID<SourceEntity>". Pass empty string to disable (e.g. for synth-databeacon, which doesn\'t implement /FilteredTo).' },
 							{ Name: 'FilterExpression',     DataType: 'String', Required: false, Description: 'Meadow filter to apply on the source pull (e.g. FBV~Status~EQ~Active).' },
 							{ Name: 'WriteConcurrency',     DataType: 'Number', Required: false, Description: 'In-flight bulk Upsert chunks (clamped 1..5). Default 1 — one batch in-flight at a time keeps the streaming guarantee. Bumping to N means up to N batches resident in memory simultaneously.' },
 							// String so the engine resolves the Operation.Session
 							// template into the run's forwarded session id.
-							{ Name: 'Session',              DataType: 'String', Required: false, Description: 'Forwarded caller session id for per-run row-auth on the SOURCE reads (resolved from the trigger\'s Parameters.Session). Empty → the source beacon\'s bound session. Writes go out under the target beacon\'s own identity, same as WriteRecords.' }
+							{ Name: 'Session',              DataType: 'String', Required: false, Description: 'Forwarded caller session id for per-run row-auth on the SOURCE reads (resolved from the trigger\'s Parameters.Session). Empty → the source beacon\'s bound session. Writes go out under the target beacon\'s own identity, same as WriteRecords.' },
+							// String so the engine resolves the Operation.ChangedSince
+							// template from the trigger's Parameters.ChangedSince.
+							{ Name: 'ChangedSince',         DataType: 'String', Required: false, Description: 'A ChangeToken from an earlier run (resolved from the trigger\'s Parameters.ChangedSince). With OperationConfiguration.ChangeColumn set, the run reads only the rows changed since it and does not sweep. Empty → a full pass.' }
 						],
 						Handler: function (pWorkItem, pContext, fHandlerCallback, fReportProgress)
 						{
@@ -1230,9 +1280,6 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 							let tmpUserFilter = tmpSettings.FilterExpression || '';
 							let tmpUseSortFilter = !!tmpSortField;
 							let tmpSortFilter = tmpUseSortFilter ? _buildSortFilter(tmpSortField) : '';
-							let tmpFullFilter = tmpUseSortFilter
-								? (tmpUserFilter ? tmpUserFilter + '~' + tmpSortFilter : tmpSortFilter)
-								: tmpUserFilter;
 
 							if (!tmpSelf._Client || !tmpSourceBeacon || !tmpSourceConn || !tmpSourceEntity
 								|| !tmpTargetBeacon || !tmpTargetConn || !tmpTargetEntity)
@@ -1248,6 +1295,68 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 							let tmpTotalErrors  = 0;
 							let tmpErrorLog     = [];
 							let tmpOffset       = 0;
+
+							// ── Sync options (DataMapper-SyncPaging.js) ──────
+							let tmpSyncError = libSyncPaging.validateSyncConfig(tmpOpCfg, tmpUseSortFilter ? tmpSortField : '');
+							if (tmpSyncError)
+							{
+								return fHandlerCallback(new Error(`CloneStream: ${tmpSyncError.message}`));
+							}
+							let tmpKeyset = (tmpOpCfg.Paging === 'Keyset');
+							let tmpKeyColumns = tmpKeyset ? String(tmpSortField).split(',').map((pColumn) => pColumn.trim()).filter((pColumn) => pColumn.length > 0) : [];
+							let tmpKeysetLast = null;
+							let tmpKeysetPrevious = new Set();
+							let tmpKeysetRepeats = 0;
+							let tmpChangeColumn = tmpOpCfg.ChangeColumn || '';
+							let tmpChangedSince = tmpChangeColumn ? libSyncPaging.sanitizeRunParameter(tmpSettings.ChangedSince) : '';
+							let tmpChangeToken = null;
+							let tmpSweep = (tmpOpCfg.Sweep === true) && !tmpChangedSince;
+							let tmpReviveDeleted = (tmpOpCfg.ReviveDeleted === true);
+							let tmpPass = tmpChangedSince ? 'Changes' : 'Full';
+							let tmpPassFilter = '';
+							try
+							{
+								tmpPassFilter = tmpChangedSince ? libSyncPaging.buildChangedSinceFilter(tmpChangeColumn, tmpChangedSince) : '';
+							}
+							catch (pTokenError)
+							{
+								return fHandlerCallback(new Error(`CloneStream: ChangedSince: ${pTokenError.message}`));
+							}
+							let tmpFullPassOutputs = null;
+							let tmpRunLog = [];
+							let tmpSwept = 0;
+							let tmpRevived = 0;
+							let tmpRetries = 0;
+							let tmpDispatchAttempts = Math.max(1, parseInt(tmpOpCfg.DispatchAttempts, 10) || 3);
+							let tmpRetryDelayMs = (tmpOpCfg.RetryDelayMs !== undefined) ? Math.max(0, parseInt(tmpOpCfg.RetryDelayMs, 10) || 0) : 1000;
+
+							// A read, or an upsert keyed by GUID, is replayed after a
+							// transient failure with exponential backoff and jitter.
+							let fDispatch = (pRequest, fCallback) =>
+							{
+								let tmpAttempt = 0;
+								let fTry = () =>
+								{
+									tmpAttempt++;
+									tmpSelf._dispatch(pRequest,
+										(pError, pResult) =>
+										{
+											let tmpOut = (pResult && pResult.Outputs) || {};
+											let tmpStatus = (typeof tmpOut.Status === 'number') ? tmpOut.Status : 0;
+											let tmpMessage = pError ? (pError.message || String(pError)) : '';
+											let tmpRetryable = pError ? _isRetryableStreamFailure(tmpMessage, 0) : _isRetryableStreamFailure('', tmpStatus);
+											if (tmpRetryable && (tmpAttempt < tmpDispatchAttempts))
+											{
+												tmpRetries++;
+												let tmpDelay = Math.round(tmpRetryDelayMs * Math.pow(2, tmpAttempt - 1) * (0.5 + Math.random()));
+												tmpFable.log.warn(`CloneStream: ${pRequest.Settings.Method} ${pRequest.Settings.Path.split('/FilteredTo/')[0]} failed (${pError ? tmpMessage : 'HTTP ' + tmpStatus}); attempt ${tmpAttempt + 1} of ${tmpDispatchAttempts} in ${tmpDelay}ms.`);
+												return setTimeout(fTry, tmpDelay);
+											}
+											return fCallback(pError, pResult);
+										});
+								};
+								fTry();
+							};
 
 							// ── Per-record projection ────────────────────────
 							//
@@ -1425,9 +1534,9 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 										tmpOutputs.ErrorLog = tmpErrorLog.slice(0, 50);
 									}
 								}
-								if (!tmpRunStamp)
+								if (!tmpRunStamp || (tmpPass === 'CatchUp'))
 								{
-									return fHandlerCallback(null, { Outputs: tmpOutputs, Log: [ tmpLog ] });
+									return fAfterPass(tmpOutputs, [ tmpLog ]);
 								}
 								return fCheckRunStamp(tmpOutputs, tmpLog);
 							};
@@ -1437,7 +1546,7 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 							let fCheckRunStamp = (pOutputs, pLog) =>
 							{
 								pOutputs.RunStamp = tmpRunStamp.Value;
-								tmpSelf._dispatch(
+								fDispatch(
 									{
 										Capability:  'MeadowProxy',
 										Action:      'Request',
@@ -1472,7 +1581,7 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 										pOutputs.Collapsed = tmpVerdict.Collapsed;
 										if (!tmpVerdict.Problem)
 										{
-											return fHandlerCallback(null, { Outputs: pOutputs, Log: [ pLog, `${tmpStamped} row(s) carry stamp [${tmpRunStamp.Value}].` ] });
+											return fAfterPass(pOutputs, [ pLog, `${tmpStamped} row(s) carry stamp [${tmpRunStamp.Value}].` ]);
 										}
 										if ((tmpVerdict.Collapsed > 0) && (tmpRunStamp.OnCollision === 'Fail'))
 										{
@@ -1480,7 +1589,183 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 										}
 										tmpErrorLog.push({ Phase: 'RunStamp', Error: tmpVerdict.Problem });
 										pOutputs.ErrorLog = tmpErrorLog.slice(0, 50);
-										return fHandlerCallback(null, { Outputs: pOutputs, Log: [ pLog, `${tmpSourceEntity} → ${tmpTargetEntity}: ${tmpVerdict.Problem}` ] });
+										return fAfterPass(pOutputs, [ pLog, `${tmpSourceEntity} → ${tmpTargetEntity}: ${tmpVerdict.Problem}` ]);
+									});
+							};
+
+							// The run's outputs, once every pass is done.
+							let fFinishRun = (pOutputs) =>
+							{
+								pOutputs.Pass = tmpChangedSince ? 'Changes' : 'Full';
+								pOutputs.Retries = tmpRetries;
+								if (tmpKeyset)
+								{
+									pOutputs.KeysetRepeats = tmpKeysetRepeats;
+								}
+								if (tmpChangeToken !== null)
+								{
+									pOutputs.ChangeToken = tmpChangeToken;
+								}
+								if (tmpSweep)
+								{
+									pOutputs.Swept = tmpSwept;
+								}
+								if (tmpReviveDeleted)
+								{
+									pOutputs.Revived = tmpRevived;
+								}
+								pOutputs.ElapsedMs = Date.now() - tmpStartMs;
+								return fHandlerCallback(null, { Outputs: pOutputs, Log: tmpRunLog });
+							};
+
+							// After the full pass: sweep (when it was clean), then the
+							// catch-up pass over the rows changed since the pass began.
+							let fAfterPass = (pOutputs, pLog) =>
+							{
+								tmpRunLog = tmpRunLog.concat(pLog);
+								if (tmpPass === 'CatchUp')
+								{
+									let tmpMerged = Object.assign({}, tmpFullPassOutputs, pOutputs);
+									tmpMerged.CatchUp =
+									{
+										Pulled: tmpTotalPulled - tmpFullPassOutputs.Pulled,
+										Written: tmpTotalWritten - tmpFullPassOutputs.Written,
+										Errors: tmpTotalErrors - tmpFullPassOutputs.Errors
+									};
+									return fFinishRun(tmpMerged);
+								}
+								let fThenCatchUp = () =>
+								{
+									if ((tmpPass !== 'Full') || (tmpChangeToken === null))
+									{
+										return fFinishRun(pOutputs);
+									}
+									tmpFullPassOutputs = pOutputs;
+									tmpPass = 'CatchUp';
+									tmpPassFilter = libSyncPaging.buildChangedSinceFilter(tmpChangeColumn, tmpChangeToken);
+									tmpKeysetLast = null;
+									tmpKeysetPrevious = new Set();
+									tmpOffset = 0;
+									return fNextBatch();
+								};
+								if (!tmpSweep)
+								{
+									return fThenCatchUp();
+								}
+								if ((pOutputs.Errors > 0) || (pOutputs.Collapsed > 0))
+								{
+									tmpRunLog.push(`Sweep skipped: the full pass had ${pOutputs.Errors} error(s) and ${pOutputs.Collapsed || 0} collision(s).`);
+									return fThenCatchUp();
+								}
+								return fSweep(pOutputs,
+									(pSweepError) =>
+									{
+										if (pSweepError)
+										{
+											return fHandlerCallback(pSweepError);
+										}
+										return fThenCatchUp();
+									});
+							};
+
+							// Remove the target rows the full pass did not stamp: the
+							// rows no longer in the source. Refused when there are more
+							// than the sweep limit, since that most likely means the pass
+							// read a partial source.
+							let fSweep = (pOutputs, fDone) =>
+							{
+								let tmpFilter = libSyncPaging.buildUnstampedFilter(tmpRunStamp.Column, tmpRunStamp.Value);
+								let tmpLimit = libSyncPaging.getSweepLimit(tmpOpCfg, pOutputs.Written);
+								let tmpIDName = 'ID' + tmpTargetEntity;
+								let fRequest = (pMethod, pPath) =>
+									({
+										Capability: 'MeadowProxy', Action: 'Request',
+										Settings: { Method: pMethod, Path: pPath, Body: '', RemoteUser: '', Session: tmpForwardSession },
+										AffinityKey: tmpTargetBeacon, RequireAffinityMatch: true, TimeoutMs: 120000
+									});
+								let fParse = (pError, pResult, pWhat) =>
+								{
+									let tmpOut = (pResult && pResult.Outputs) || {};
+									if (pError || ((typeof tmpOut.Status === 'number') && (tmpOut.Status >= 400)))
+									{
+										throw new Error(`CloneStream: sweep of ${tmpTargetEntity}: ${pWhat} failed — ${pError ? (pError.message || String(pError)) : 'HTTP ' + tmpOut.Status}. ${tmpSwept} row(s) were removed before the stop.`);
+									}
+									return (typeof tmpOut.Body === 'string') ? JSON.parse(tmpOut.Body || 'null') : tmpOut.Body;
+								};
+								fDispatch(fRequest('GET', `/1.0/${tmpTargetConn}/${tmpTargetEntity}s/Count/FilteredTo/${tmpFilter}`),
+									(pCountError, pCountResult) =>
+									{
+										let tmpToRemove;
+										try
+										{
+											tmpToRemove = parseInt((fParse(pCountError, pCountResult, 'the count') || {}).Count, 10);
+										}
+										catch (pError)
+										{
+											return fDone(pError);
+										}
+										if (isNaN(tmpToRemove))
+										{
+											return fDone(new Error(`CloneStream: sweep of ${tmpTargetEntity}: the count of unstamped rows was unreadable.`));
+										}
+										if ((tmpToRemove > 0) && (pOutputs.Written < 1))
+										{
+											return fDone(new Error(`CloneStream: sweep of ${tmpTargetEntity} refused: the full pass read no rows from ${tmpSourceEntity}, and ${tmpToRemove} target row(s) would be removed. Nothing was removed.`));
+										}
+										if (tmpToRemove > tmpLimit)
+										{
+											return fDone(new Error(`CloneStream: sweep of ${tmpTargetEntity} refused: ${tmpToRemove} row(s) were not stamped by this pass, more than the limit of ${tmpLimit}. Nothing was removed.`));
+										}
+										tmpRunLog.push(`Sweep: ${tmpToRemove} row(s) of ${tmpTargetEntity} were not stamped by this pass.`);
+										let fNextPage = () =>
+										{
+											if (tmpSwept >= tmpToRemove)
+											{
+												return fDone(null);
+											}
+											fDispatch(fRequest('GET', `/1.0/${tmpTargetConn}/${tmpTargetEntity}s/FilteredTo/${tmpFilter}/0/${Math.min(tmpBatchSize, tmpToRemove - tmpSwept)}`),
+												(pReadError, pReadResult) =>
+												{
+													let tmpRows;
+													try
+													{
+														tmpRows = fParse(pReadError, pReadResult, 'the read');
+													}
+													catch (pError)
+													{
+														return fDone(pError);
+													}
+													if (!Array.isArray(tmpRows) || (tmpRows.length === 0))
+													{
+														return fDone(null);
+													}
+													let tmpIndex = 0;
+													let fNextRow = () =>
+													{
+														if (tmpIndex >= tmpRows.length)
+														{
+															return fNextPage();
+														}
+														let tmpID = tmpRows[tmpIndex++][tmpIDName];
+														fDispatch(fRequest('DELETE', `/1.0/${tmpTargetConn}/${tmpTargetEntity}/${encodeURIComponent(tmpID)}`),
+															(pDeleteError, pDeleteResult) =>
+															{
+																try
+																{
+																	fParse(pDeleteError, pDeleteResult, `removing ${tmpIDName} ${tmpID}`);
+																}
+																catch (pError)
+																{
+																	return fDone(pError);
+																}
+																tmpSwept++;
+																return fNextRow();
+															});
+													};
+													fNextRow();
+												});
+										};
+										fNextPage();
 									});
 							};
 
@@ -1532,11 +1817,19 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 							// ── Loop ─────────────────────────────────────────
 							let fNextBatch = () =>
 							{
-								let tmpEffectiveFilter = tmpUseSortFilter
-									? (tmpFullFilter ? '/FilteredTo/' + tmpFullFilter : '')
-									: (tmpUserFilter ? '/FilteredTo/' + tmpUserFilter : '');
-								let tmpReadPath = `/1.0/${tmpSourceConn}/${tmpSourceEntity}s${tmpEffectiveFilter}/${tmpOffset}/${tmpBatchSize}`;
-								tmpSelf._dispatch(
+								let tmpKeysetFilter = '';
+								try
+								{
+									tmpKeysetFilter = (tmpKeyset && tmpKeysetLast) ? libSyncPaging.buildKeysetFilter(tmpKeyColumns, tmpKeysetLast) : '';
+								}
+								catch (pKeysetError)
+								{
+									return fHandlerCallback(new Error(`CloneStream: ${tmpSourceEntity}: ${pKeysetError.message} ${tmpTotalWritten} record(s) were written before the stop.`));
+								}
+								let tmpFilter = libSyncPaging.joinFilters(tmpUserFilter, tmpPassFilter, tmpKeysetFilter, tmpUseSortFilter ? tmpSortFilter : '');
+								let tmpEffectiveFilter = tmpFilter ? '/FilteredTo/' + tmpFilter : '';
+								let tmpReadPath = `/1.0/${tmpSourceConn}/${tmpSourceEntity}s${tmpEffectiveFilter}/${tmpKeyset ? 0 : tmpOffset}/${tmpBatchSize}`;
+								fDispatch(
 									{
 										Capability:  'MeadowProxy',
 										Action:      'Request',
@@ -1554,7 +1847,7 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 										let tmpReadOut = (pReadResult && pReadResult.Outputs) || pReadResult || {};
 										// First-batch fallback: source 404s on /FilteredTo
 										// (synth) → drop the sort filter and retry.
-										if (tmpUseSortFilter && tmpReadOut.Status === 404 && tmpTotalPulled === 0 && tmpOffset === 0)
+										if (tmpUseSortFilter && tmpReadOut.Status === 404 && tmpTotalPulled === 0 && tmpOffset === 0 && !tmpKeyset)
 										{
 											tmpUseSortFilter = false;
 											return fNextBatch();
@@ -1581,6 +1874,38 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 											// buffer a flush.
 											return fFlushAndFinish();
 										}
+										let tmpRawReadCount = tmpReadCount;
+										if (tmpKeyset)
+										{
+											let tmpLastRecord = tmpRecords[tmpReadCount - 1] || {};
+											tmpKeysetLast = {};
+											for (let i = 0; i < tmpKeyColumns.length; i++)
+											{
+												tmpKeysetLast[tmpKeyColumns[i]] = tmpLastRecord[tmpKeyColumns[i]];
+											}
+											// A key read back at less precision than it is stored
+											// (a sub-millisecond timestamp) seeks to just before
+											// its own row, so that row comes back at the head of
+											// the next read; skip a record identical to one the
+											// previous read returned.
+											let tmpReadNow = tmpRecords.map((pRecord) => JSON.stringify(pRecord));
+											let tmpFresh = tmpRecords.filter((pRecord, pIndex) => !tmpKeysetPrevious.has(tmpReadNow[pIndex]));
+											tmpKeysetPrevious = new Set(tmpReadNow);
+											if (tmpFresh.length < tmpReadCount)
+											{
+												tmpKeysetRepeats += tmpReadCount - tmpFresh.length;
+												tmpRecords = tmpFresh;
+												tmpReadCount = tmpFresh.length;
+											}
+											if (tmpReadCount === 0)
+											{
+												if (tmpRawReadCount < tmpBatchSize)
+												{
+													return fFlushAndFinish();
+												}
+												return fHandlerCallback(new Error(`CloneStream: ${tmpSourceEntity}: keyset paging cannot advance past ${JSON.stringify(tmpKeysetLast)}; a whole read came back unchanged. ${tmpTotalWritten} record(s) were written before the stop.`));
+											}
+										}
 
 										// Project this batch in place — the source array
 										// is replaced by projected, the source array is
@@ -1604,7 +1929,7 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 
 										// A short read is the stream's last batch, so it is
 										// also when a partial chunk has to be flushed.
-										let tmpIsLastBatch = (tmpReadCount < tmpBatchSize);
+										let tmpIsLastBatch = (tmpRawReadCount < tmpBatchSize);
 										let tmpWriteRows = tmpProjected;
 										let tmpWriteRecords = tmpReadCount;
 										if (tmpChunkSize > 0)
@@ -1631,7 +1956,10 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 										}
 
 										let tmpWritePath = `/1.0/${tmpTargetConn}/${tmpTargetEntity}/Upserts`;
-										tmpSelf._dispatch(
+										let fWriteDispatch = ((tmpChunkSize <= 0) && _isChunkReplaySafe(tmpWriteRows, tmpTargetEntity))
+											? fDispatch
+											: ((pRequest, fCallback) => tmpSelf._dispatch(pRequest, fCallback));
+										fWriteDispatch(
 											{
 												Capability:  'MeadowProxy',
 												Action:      'Request',
@@ -1709,6 +2037,12 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 																}
 															}
 															tmpErrorLog.push({ Offset: tmpOffset, Errored: tmpHdrErrored, Of: tmpBatchPulled, Details: tmpBatchErrors });
+															if (tmpReviveDeleted && (tmpChunkSize <= 0) && tmpRespBody && Array.isArray(tmpRespBody.Errors))
+															{
+																tmpReviveCandidates = tmpRespBody.Errors
+																	.filter((pRow) => pRow && pRow.Record && libSyncPaging.isDuplicateKeyError(pRow.Error || pRow.Message))
+																	.map((pRow) => pRow.Record);
+															}
 														}
 													}
 													else
@@ -1727,23 +2061,111 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 														}
 													}
 												}
-												tmpTotalPulled += tmpBatchPulled;
-
-												if (typeof fReportProgress === 'function')
+												let fContinueBatch = () =>
 												{
-													try { fReportProgress({ Phase: 'streaming', Pulled: tmpTotalPulled, Written: tmpTotalWritten, Errors: tmpTotalErrors }); }
-													catch (pProgIgn) { /* best-effort */ }
-												}
+													tmpTotalPulled += tmpBatchPulled;
 
-												// Last batch (short read) → done.
-												if (tmpBatchPulled < tmpBatchSize)
+													if (typeof fReportProgress === 'function')
+													{
+														try { fReportProgress({ Phase: 'streaming', Pulled: tmpTotalPulled, Written: tmpTotalWritten, Errors: tmpTotalErrors }); }
+														catch (pProgIgn) { /* best-effort */ }
+													}
+
+													// Last batch (short read) → done.
+													if (tmpRawReadCount < tmpBatchSize)
+													{
+														return fFinish();
+													}
+													tmpOffset += tmpBatchPulled;
+													return fNextBatch();
+												};
+												if (tmpReviveCandidates.length > 0)
 												{
-													return fFinish();
+													let tmpCandidates = tmpReviveCandidates;
+													tmpReviveCandidates = [];
+													return fReviveRows(tmpCandidates, fContinueBatch);
 												}
-												tmpOffset += tmpBatchPulled;
-												return fNextBatch();
+												return fContinueBatch();
 											});
 									});
+							};
+
+							// A row whose key came back after a sweep removed it fails
+							// its upsert on the GUID's unique index, because the upsert
+							// does not see removed rows. Undelete the removed row and
+							// write the record again.
+							let tmpReviveCandidates = [];
+							let fReviveRows = (pRecords, fDone) =>
+							{
+								let tmpIndex = 0;
+								let fRequest = (pMethod, pPath, pBody) =>
+									({
+										Capability: 'MeadowProxy', Action: 'Request',
+										Settings: { Method: pMethod, Path: pPath, Body: pBody || '', RemoteUser: '', Session: tmpForwardSession },
+										AffinityKey: tmpTargetBeacon, RequireAffinityMatch: true, TimeoutMs: 120000
+									});
+								let fBody = (pResult) =>
+								{
+									let tmpOut = (pResult && pResult.Outputs) || {};
+									if ((typeof tmpOut.Status === 'number') && (tmpOut.Status >= 400))
+									{
+										return null;
+									}
+									try
+									{
+										return (typeof tmpOut.Body === 'string') ? JSON.parse(tmpOut.Body || 'null') : tmpOut.Body;
+									}
+									catch (pParseError)
+									{
+										return null;
+									}
+								};
+								let fNext = () =>
+								{
+									if (tmpIndex >= pRecords.length)
+									{
+										return fDone();
+									}
+									let tmpRecord = pRecords[tmpIndex++];
+									let tmpGUID = tmpRecord[tmpGUIDName];
+									if ((typeof tmpGUID !== 'string') || (tmpGUID.length < 1))
+									{
+										return fNext();
+									}
+									fDispatch(fRequest('GET', `/1.0/${tmpTargetConn}/${tmpTargetEntity}s/FilteredTo/FBV~${tmpGUIDName}~EQ~${encodeURIComponent(tmpGUID)}~FBV~Deleted~EQ~1/0/1`),
+										(pFindError, pFindResult) =>
+										{
+											let tmpFound = pFindError ? null : fBody(pFindResult);
+											let tmpID = (Array.isArray(tmpFound) && tmpFound[0]) ? tmpFound[0]['ID' + tmpTargetEntity] : null;
+											if (!tmpID)
+											{
+												return fNext();
+											}
+											fDispatch(fRequest('GET', `/1.0/${tmpTargetConn}/${tmpTargetEntity}/Undelete/${encodeURIComponent(tmpID)}`),
+												(pUndeleteError, pUndeleteResult) =>
+												{
+													if (pUndeleteError || (fBody(pUndeleteResult) === null))
+													{
+														return fNext();
+													}
+													fDispatch(fRequest('PUT', `/1.0/${tmpTargetConn}/${tmpTargetEntity}/Upserts`, JSON.stringify([ tmpRecord ])),
+														(pWriteError, pWriteResult) =>
+														{
+															let tmpHeaders = ((pWriteResult && pWriteResult.Outputs) || {}).Headers || {};
+															let tmpSucceeded = parseInt(tmpHeaders['x-meadow-upsert-succeeded'] || tmpHeaders['X-Meadow-Upsert-Succeeded'] || '0', 10);
+															if (!pWriteError && (tmpSucceeded === 1))
+															{
+																tmpRevived++;
+																tmpTotalWritten++;
+																tmpTotalErrors--;
+																tmpErrorLog.push({ Phase: 'Revive', Record: tmpGUID, ID: tmpID });
+															}
+															return fNext();
+														});
+												});
+										});
+								};
+								fNext();
 							};
 
 							// Chunked runs count the source before streaming it, so
@@ -1784,7 +2206,42 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 								return;
 							}
 
-							fNextBatch();
+							if (!tmpChangeColumn)
+							{
+								return fNextBatch();
+							}
+							// The change token is read before the pass: a row changed
+							// after this point carries a larger value, so a later pass
+							// filtered to ChangeColumn > token reads it.
+							fDispatch({ Capability: 'DataBeaconAccess', Action: 'ListConnections', Settings: {}, AffinityKey: tmpSourceBeacon, RequireAffinityMatch: true, TimeoutMs: 30000 },
+								(pListError, pListResult) =>
+								{
+									let tmpConnection = pListError ? null : _findConnectionByName(((pListResult && pListResult.Outputs) || pListResult || {}).Connections, tmpSourceConn);
+									if (!tmpConnection)
+									{
+										return fHandlerCallback(new Error(`CloneStream: reading the change token: source connection [${tmpSourceConn}] not found on beacon [${tmpSourceBeacon}]${pListError ? ' — ' + pListError.message : ''}. Nothing was written.`));
+									}
+									let tmpSpec = { Table: tmpSourceEntity, Aggregates: [ { Source: tmpChangeColumn, Function: 'Max', As: 'ChangeToken' } ] };
+									fDispatch({ Capability: 'DataBeaconAccess', Action: 'Aggregate', Settings: { IDBeaconConnection: tmpConnection.IDBeaconConnection, AggregateSpec: tmpSpec }, AffinityKey: tmpSourceBeacon, RequireAffinityMatch: true, TimeoutMs: 1800000 },
+										(pAggregateError, pAggregateResult) =>
+										{
+											let tmpRows = (((pAggregateResult && pAggregateResult.Outputs) || {}).Rows);
+											if (pAggregateError || !Array.isArray(tmpRows))
+											{
+												return fHandlerCallback(new Error(`CloneStream: reading the change token MAX(${tmpChangeColumn}) of ${tmpSourceEntity} failed${pAggregateError ? ' — ' + pAggregateError.message : ''}. Nothing was written.`));
+											}
+											let tmpRow = tmpRows[0] || {};
+											let tmpKey = Object.keys(tmpRow).find((pKey) => pKey.toLowerCase() === 'changetoken');
+											let tmpValue = tmpKey ? tmpRow[tmpKey] : null;
+											tmpChangeToken = ((tmpValue === null) || (tmpValue === undefined)) ? null : String(tmpValue);
+											if ((tmpChangeToken === null) && tmpChangedSince)
+											{
+												tmpChangeToken = tmpChangedSince;
+											}
+											tmpRunLog.push(`Change token for ${tmpSourceEntity}: ${tmpChangeToken === null ? 'none (empty source)' : tmpChangeToken}${tmpChangedSince ? `; reading rows changed since ${tmpChangedSince}` : ''}.`);
+											return fNextBatch();
+										});
+								});
 						}
 					},
 
@@ -4073,6 +4530,8 @@ module.exports = DataMapperBeaconProvider;
 // Exposed for unit testing — pure helper, no instance state.
 module.exports._buildSortFilter = _buildSortFilter;
 module.exports._isRetryableWriteFailure = _isRetryableWriteFailure;
+module.exports._isRetryableStreamFailure = _isRetryableStreamFailure;
+module.exports._findConnectionByName = _findConnectionByName;
 module.exports._isUsableJoinKey = _isUsableJoinKey;
 module.exports.JOIN_MODES = JOIN_MODES;
 module.exports.MATCHED_FLAG_NAME = MATCHED_FLAG_NAME;
