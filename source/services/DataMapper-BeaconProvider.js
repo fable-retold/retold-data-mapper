@@ -1310,6 +1310,10 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 							let tmpChangeColumn = tmpOpCfg.ChangeColumn || '';
 							let tmpChangedSince = tmpChangeColumn ? libSyncPaging.sanitizeRunParameter(tmpSettings.ChangedSince) : '';
 							let tmpChangeToken = null;
+							if ((tmpOpCfg.Sweep === true) && tmpUserFilter)
+							{
+								return fHandlerCallback(new Error('CloneStream: Sweep does not combine with a FilterExpression: the pass reads only the filtered rows, so the sweep would remove every row outside the filter. Nothing was written.'));
+							}
 							let tmpSweep = (tmpOpCfg.Sweep === true) && !tmpChangedSince;
 							let tmpReviveDeleted = (tmpOpCfg.ReviveDeleted === true);
 							let tmpPass = tmpChangedSince ? 'Changes' : 'Full';

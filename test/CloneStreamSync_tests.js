@@ -130,6 +130,7 @@ function sortColumns(pFilter)
  * @property {number} [BatchSize] - rows per read
  * @property {string} [SortField] - the SortField setting
  * @property {string} [ChangedSince] - the trigger's ChangedSince
+ * @property {string} [FilterExpression] - the stage's source filter
  * @property {function} [OnRead] - (pReadNumber, pSource) called before each source read is answered
  * @property {function} [ReadAs] - (pRow) the row as the source returns it, when that differs from what it stores
  * @property {function} [FailDispatch] - (pWorkItem, pCallNumber) → { Error } | { Status } | null to inject a failure
@@ -289,6 +290,7 @@ function runSync(pOperationConfiguration, pOptions)
 				GUIDName: 'GUIDBookMirror', BatchSize: tmpBatchSize,
 				SortField: (tmpOptions.SortField !== undefined) ? tmpOptions.SortField : 'Shelf,Slot',
 				ChangedSince: tmpOptions.ChangedSince,
+				FilterExpression: tmpOptions.FilterExpression,
 				OperationConfiguration: JSON.stringify(Object.assign({ RetryDelayMs: 0 }, pOperationConfiguration))
 			}
 		};
@@ -510,6 +512,17 @@ suite
 					libAssert.ok(tmpSecond.error);
 					libAssert.match(tmpSecond.error.message, /60 row\(s\) were not stamped by this pass, more than the limit of 50\. Nothing was removed\./);
 					libAssert.strictEqual(liveRows(tmpSecond.target).length, 120);
+				});
+				test('a stage with a source filter refuses to sweep, and writes nothing', async function ()
+				{
+					let tmpSource = makeShelves();
+					let tmpFirst = await runSync(SYNC, { Source: tmpSource, WorkItemHash: 'wi-1' });
+					let tmpSecond = await runSync(SYNC, { Source: tmpSource, Target: tmpFirst.target, FilterExpression: 'FBV~Shelf~EQ~A%20%20', WorkItemHash: 'wi-2' });
+					libAssert.ok(tmpSecond.error);
+					libAssert.match(tmpSecond.error.message, /Sweep does not combine with a FilterExpression/);
+					libAssert.strictEqual(liveRows(tmpSecond.target).length, 12);
+					libAssert.ok(tmpSecond.target.every((pRow) => pRow.LastRunStamp === 'wi-1'), 'nothing was written');
+					libAssert.match(libSyncPaging.validateSyncConfig(Object.assign({ FilterExpression: 'FBV~Shelf~EQ~A' }, SYNC), 'Shelf,Slot').message, /FilterExpression/);
 				});
 				test('a pass with write errors does not sweep', async function ()
 				{

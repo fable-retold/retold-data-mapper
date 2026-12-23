@@ -144,6 +144,10 @@ function validateSyncConfig(pConfig, pSortField)
 		{
 			return new Error('Sweep needs RunStamp: it removes the rows a full pass did not stamp.');
 		}
+		if (tmpConfig.FilterExpression)
+		{
+			return new Error('Sweep does not combine with a FilterExpression: the pass reads only the filtered rows, so the sweep would remove every row outside the filter.');
+		}
 	}
 	else if ((tmpConfig.Sweep !== undefined) && (tmpConfig.Sweep !== false))
 	{
