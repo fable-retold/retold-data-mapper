@@ -376,6 +376,8 @@ suite
 					libAssert.match(libSyncPaging.validateSyncConfig({ Sweep: true, Paging: 'Keyset' }, 'Shelf').message, /needs RunStamp/);
 					libAssert.match(libSyncPaging.validateSyncConfig({ ChangeColumn: 'Version; DROP' }, 'Shelf').message, /simple column/);
 					libAssert.match(libSyncPaging.validateSyncConfig({ Paging: 'Keyset', ChunkSize: 100 }, 'Shelf').message, /ChunkSize/);
+					libAssert.match(libSyncPaging.validateSyncConfig({ OmitColumns: 'Spot' }, 'Shelf').message, /OmitColumns/);
+					libAssert.match(libSyncPaging.validateSyncConfig({ OmitColumns: [ 'Spot; DROP' ] }, 'Shelf').message, /OmitColumns/);
 				});
 				test('the sweep limit is a share of the rows written, never below 50', function ()
 				{
@@ -553,6 +555,21 @@ suite
 					libAssert.strictEqual(tmpThird.target.length, 12, 'no second row for the returning key');
 					libAssert.deepStrictEqual(liveRows(tmpThird.target), sourceRows(tmpSource));
 				});
+				test('a source with no usable key pages by a row locator that is not written, and its edits and removals are swept', async function ()
+				{
+					let tmpConfig = Object.assign({}, SYNC, { GUIDKey: { Columns: [ 'Shelf', 'Slot', 'Title' ], Prefix: 'BK_' }, OmitColumns: [ 'Spot' ] });
+					let tmpSource = makeShelves().map((pRow, pIndex) => Object.assign({ Spot: `R${String(pIndex).padStart(4, '0')}` }, pRow));
+					let tmpFirst = await runSync(tmpConfig, { Source: tmpSource, SortField: 'Spot', WorkItemHash: 'wi-1' });
+					libAssert.strictEqual(tmpFirst.error, null, tmpFirst.error && tmpFirst.error.message);
+					libAssert.strictEqual(tmpFirst.target.length, 12);
+					libAssert.ok(tmpFirst.target.every((pRow) => !Object.prototype.hasOwnProperty.call(pRow, 'Spot')), 'the locator is not written');
+					tmpSource.splice(5, 1);
+					Object.assign(tmpSource[2], { Title: 'Book A3, second edition', Version: 900 });
+					let tmpSecond = await runSync(tmpConfig, { Source: tmpSource, Target: tmpFirst.target, SortField: 'Spot', WorkItemHash: 'wi-2' });
+					libAssert.strictEqual(tmpSecond.error, null, tmpSecond.error && tmpSecond.error.message);
+					libAssert.strictEqual(tmpSecond.result.Outputs.Swept, 2, 'the removed row and the edited row\'s old version');
+					libAssert.deepStrictEqual(liveRows(tmpSecond.target), sourceRows(tmpSource));
+				});
 			}
 		);
 
@@ -674,6 +691,12 @@ suite
 					let tmpStream = JSON.parse(tmpData.OperationConfiguration);
 					libAssert.deepStrictEqual([ tmpStream.Paging, tmpStream.ChangeColumn, tmpStream.Sweep, tmpStream.ReviveDeleted, tmpStream.DispatchAttempts ], [ 'Keyset', 'Version', true, true, 4 ]);
 					libAssert.strictEqual(tmpData.ChangedSince, '{~D:Record.Operation.ChangedSince~}');
+				});
+				test('OmitColumns reaches the stream', function ()
+				{
+					let tmpOperation = fCompile(Object.assign({ Entity: 'BookMirror', SortField: 'Spot', OmitColumns: [ 'Spot' ] }, SYNC));
+					let tmpStream = JSON.parse(tmpOperation.Graph.Nodes.find((pNode) => pNode.Hash === 'clone').Data.OperationConfiguration);
+					libAssert.deepStrictEqual(tmpStream.OmitColumns, [ 'Spot' ]);
 				});
 				test('without a change column there is no ChangedSince template', function ()
 				{

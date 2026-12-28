@@ -1190,7 +1190,7 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 							{ Name: 'TargetConnectionHash', DataType: 'String', Required: true, Description: 'URL slug of the target connection' },
 							{ Name: 'TargetEntity',         DataType: 'String', Required: true, Description: 'Target entity/table name. Bulk-upsert URL will be /1.0/<TargetConnectionHash>/<TargetEntity>/Upserts.' },
 							{ Name: 'GUIDName',             DataType: 'String', Required: true, Description: 'Destination GUID column (e.g. GUIDCustomerMirror). Each chunk-record\'s value for this column is set from OperationConfiguration.GUIDTemplate before upsert; meadow uses it as the upsert key.' },
-							{ Name: 'OperationConfiguration', DataType: 'Object', Required: true, Description: '{ GUIDTemplate | GUIDKey, Projection?, RunStamp?, Paging?, ChangeColumn?, Sweep?, SweepLimitPercent?, ReviveDeleted?, DispatchAttempts? }. GUIDTemplate is the destination GUID format-string ({~D:Record.IDCustomer~} tokens are substituted per source record). GUIDKey { Columns, Prefix?, Rule?, Length? } instead hashes the source record\'s key columns (see DataMapper-KeyHashGUID.js); give one or the other. RunStamp { Column, OnCollision? } writes the work item\'s identity into Column on every row and, at the end, counts the target rows carrying it: fewer than were written means records shared a GUID (see DataMapper-RunStamp.js). Paging "Keyset" seeks past the last key read (SortField names the key columns) instead of skipping OFFSET rows. ChangeColumn names a source column that grows whenever a row changes: its maximum is read before the pass and reported as ChangeToken, and a full pass ends with a catch-up pass over the rows changed since. Sweep (Keyset + RunStamp) removes target rows a clean full pass did not stamp, up to SweepLimitPercent of the rows written (default 5). ReviveDeleted undeletes a removed target row whose key comes back. DispatchAttempts (default 3) replays a read or upsert after a transient failure. See DataMapper-SyncPaging.js. Projection is optional — if absent the source record passes through as-is. Bundled here so UV\'s settings resolver doesn\'t template-strip the placeholders before the handler runs.' },
+							{ Name: 'OperationConfiguration', DataType: 'Object', Required: true, Description: '{ GUIDTemplate | GUIDKey, Projection?, RunStamp?, Paging?, ChangeColumn?, Sweep?, SweepLimitPercent?, ReviveDeleted?, OmitColumns?, DispatchAttempts? }. GUIDTemplate is the destination GUID format-string ({~D:Record.IDCustomer~} tokens are substituted per source record). GUIDKey { Columns, Prefix?, Rule?, Length? } instead hashes the source record\'s key columns (see DataMapper-KeyHashGUID.js); give one or the other. RunStamp { Column, OnCollision? } writes the work item\'s identity into Column on every row and, at the end, counts the target rows carrying it: fewer than were written means records shared a GUID (see DataMapper-RunStamp.js). Paging "Keyset" seeks past the last key read (SortField names the key columns) instead of skipping OFFSET rows. ChangeColumn names a source column that grows whenever a row changes: its maximum is read before the pass and reported as ChangeToken, and a full pass ends with a catch-up pass over the rows changed since. Sweep (Keyset + RunStamp) removes target rows a clean full pass did not stamp, up to SweepLimitPercent of the rows written (default 5). ReviveDeleted undeletes a removed target row whose key comes back. OmitColumns lists source columns read but not written (a row locator used only for paging). DispatchAttempts (default 3) replays a read or upsert after a transient failure. See DataMapper-SyncPaging.js. Projection is optional — if absent the source record passes through as-is. Bundled here so UV\'s settings resolver doesn\'t template-strip the placeholders before the handler runs.' },
 							{ Name: 'BatchSize',            DataType: 'Number', Required: false, Description: 'Records per pull/upsert batch (default 500). The pull-write pair fires once per batch.' },
 							{ Name: 'SortField',            DataType: 'String', Required: false, Description: 'Source sort column for stable pagination. Defaults to "ID<SourceEntity>". Pass empty string to disable (e.g. for synth-databeacon, which doesn\'t implement /FilteredTo).' },
 							{ Name: 'FilterExpression',     DataType: 'String', Required: false, Description: 'Meadow filter to apply on the source pull (e.g. FBV~Status~EQ~Active).' },
@@ -1316,6 +1316,7 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 							}
 							let tmpSweep = (tmpOpCfg.Sweep === true) && !tmpChangedSince;
 							let tmpReviveDeleted = (tmpOpCfg.ReviveDeleted === true);
+							let tmpOmitColumns = Array.isArray(tmpOpCfg.OmitColumns) ? tmpOpCfg.OmitColumns : [];
 							let tmpPass = tmpChangedSince ? 'Changes' : 'Full';
 							let tmpPassFilter = '';
 							try
@@ -1434,6 +1435,10 @@ class DataMapperBeaconProvider extends libFableServiceProviderBase
 								else
 								{
 									tmpOut = Object.assign({}, pSrcRec);
+								}
+								for (let o = 0; o < tmpOmitColumns.length; o++)
+								{
+									delete tmpOut[tmpOmitColumns[o]];
 								}
 								// Always apply the GUIDTemplate after projection.
 								// Substitute {~D:Record.X~} from the SOURCE record so

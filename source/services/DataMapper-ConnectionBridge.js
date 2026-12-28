@@ -2705,7 +2705,7 @@ class DataMapperConnectionBridge extends libFableServiceProviderBase
 		{
 			tmpStreamConfig.RunStamp = tmpCfg.RunStamp;
 		}
-		for (let tmpKey of [ 'Paging', 'ChangeColumn', 'Sweep', 'SweepLimitPercent', 'ReviveDeleted', 'DispatchAttempts' ])
+		for (let tmpKey of [ 'Paging', 'ChangeColumn', 'Sweep', 'SweepLimitPercent', 'ReviveDeleted', 'OmitColumns', 'DispatchAttempts' ])
 		{
 			if (tmpCfg[tmpKey] !== undefined)
 			{

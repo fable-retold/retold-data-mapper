@@ -134,6 +134,10 @@ function validateSyncConfig(pConfig, pSortField)
 	{
 		return new Error(`ChangeColumn must be a simple column name (got ${JSON.stringify(tmpConfig.ChangeColumn)}).`);
 	}
+	if ((tmpConfig.OmitColumns !== undefined) && !(Array.isArray(tmpConfig.OmitColumns) && tmpConfig.OmitColumns.every((pColumn) => IDENTIFIER_RE.test(String(pColumn)))))
+	{
+		return new Error(`OmitColumns must be a list of simple column names (got ${JSON.stringify(tmpConfig.OmitColumns)}).`);
+	}
 	if (tmpConfig.Sweep === true)
 	{
 		if (tmpPaging !== 'Keyset')
